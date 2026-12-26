@@ -254,6 +254,9 @@ pub struct Style {
     /// `miter` / `round` / `bevel`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join: Option<String>,
+    /// 不透明度 0〜1（線と塗りの両方に掛かる。式可）。2 色調のアイコンの薄い側などに使う。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<Num>,
 }
 
 impl Style {
@@ -558,6 +561,9 @@ pub struct Recipe {
     pub canvas: Canvas,
     #[serde(default)]
     pub parameters: Params,
+    /// 名前付きの色（パレット）。stroke / fill / background で `$名前` と書いて使う。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub colors: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub style: Style,
     #[serde(default)]
@@ -597,7 +603,9 @@ impl Default for Recipe {
                 stroke_width: Some(Num::Expr("$stroke_width".into())),
                 cap: Some("round".into()),
                 join: Some("round".into()),
+                opacity: None,
             },
+            colors: Default::default(),
             entities: Vec::new(),
             constraints: Vec::new(),
             modifiers: Vec::new(),
@@ -698,6 +706,9 @@ impl Recipe {
         if let Some(n) = self.style.stroke_width.as_mut() {
             visit(n);
         }
+        if let Some(n) = self.style.opacity.as_mut() {
+            visit(n);
+        }
         for e in &mut self.entities {
             for key in e.field_keys() {
                 if let Some(mut n) = e.field(&key).cloned() {
@@ -706,6 +717,9 @@ impl Recipe {
                 }
             }
             if let Some(n) = e.style.stroke_width.as_mut() {
+                visit(n);
+            }
+            if let Some(n) = e.style.opacity.as_mut() {
                 visit(n);
             }
         }

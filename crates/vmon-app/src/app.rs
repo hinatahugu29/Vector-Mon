@@ -94,6 +94,7 @@ pub struct VectorMonApp {
     pub pixel_size: u32,
     /// AI への修正依頼のウィンドウ（開いているか、依頼の文）。
     pub ai_window: (bool, String),
+    pub new_color_name: String,
 }
 
 impl VectorMonApp {
@@ -132,6 +133,7 @@ impl VectorMonApp {
             set: None,
             pixel_size: 0,
             ai_window: (false, String::new()),
+            new_color_name: String::new(),
         };
         if let Some(p) = initial {
             app.open_path(p);
@@ -812,7 +814,9 @@ impl eframe::App for VectorMonApp {
         self.shortcuts(&ctx);
         self.flush_autosave(false);
         self.update_title(&ctx);
-        if !ctx.input(|i| i.pointer.any_down()) {
+        // ドラッグ中・ホイールを回している間（0.6 秒）は 1 回の Undo にまとめる
+        let wheeling = crate::widgets::last_wheel_edit(&ctx).is_some_and(|t| t.elapsed() < Duration::from_millis(600));
+        if !ctx.input(|i| i.pointer.any_down()) && !wheeling {
             self.end_edit_group();
         }
 

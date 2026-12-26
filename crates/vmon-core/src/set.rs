@@ -3,6 +3,7 @@
 //! セットのファイルは各アイコンのレシピを相対パスで並べるだけで、レシピ自体は単体でも開ける（単体のときは
 //! レシピに書かれた値を使う）。セットの中で評価するときは、同じ名前のパラメータをセットの値で上書きする。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,9 @@ pub struct IconSet {
     /// 共通パラメータ。アイコンの同じ名前のパラメータを上書きする。
     #[serde(default)]
     pub parameters: Params,
+    /// 共通の色（パレット）。アイコンの同じ名前の色を上書きする。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub colors: BTreeMap<String, String>,
     /// アイコンのレシピ（セットのファイルからの相対パス）。
     #[serde(default)]
     pub icons: Vec<String>,
@@ -44,6 +48,7 @@ impl Default for IconSet {
             name: String::new(),
             canvas: None,
             parameters: Params::default(),
+            colors: BTreeMap::new(),
             icons: Vec::new(),
         }
     }
@@ -85,6 +90,11 @@ impl IconSet {
                         r.parameters.0.push(p.clone());
                     }
                 }
+            }
+        }
+        for (k, v) in &self.colors {
+            if r.colors.contains_key(k) || references(text.get_or_insert_with(|| recipe.to_json_pretty()), k) {
+                r.colors.insert(k.clone(), v.clone());
             }
         }
         if let Some(c) = &self.canvas {
@@ -217,9 +227,21 @@ pub fn export_set(set: &IconSet, icons: &[SetIcon], dir: &Path, opts: &ExportOpt
 impl IconSet {
     /// `apply` の逆: セットの中で編集したレシピ `edited` を、レシピのファイルに書く形（`original` の
     /// 共通パラメータ・キャンバスの大きさを戻したもの）と、新しい共通パラメータに分ける。
-    pub fn split(&self, edited: &Recipe, original: &Recipe) -> (Recipe, Params) {
+    pub fn split(&self, edited: &Recipe, original: &Recipe) -> (Recipe, Params, BTreeMap<String, String>) {
         let mut raw = edited.clone();
         let mut shared = Params::default();
+        let mut shared_colors = BTreeMap::new();
+        for (k, v) in &self.colors {
+            shared_colors.insert(k.clone(), edited.colors.get(k).cloned().unwrap_or_else(|| v.clone()));
+            match original.colors.get(k) {
+                Some(o) => {
+                    raw.colors.insert(k.clone(), o.clone());
+                }
+                None => {
+                    raw.colors.remove(k);
+                }
+            }
+        }
         for sp in &self.parameters.0 {
             shared.0.push(edited.parameters.get(&sp.name).cloned().unwrap_or_else(|| sp.clone()));
             match original.parameters.get(&sp.name) {
@@ -239,7 +261,7 @@ impl IconSet {
                 raw.canvas.height = original.canvas.height.clone();
             }
         }
-        (raw, shared)
+        (raw, shared, shared_colors)
     }
 }
 

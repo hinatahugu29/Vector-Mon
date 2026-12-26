@@ -124,6 +124,10 @@ fn to_transform(a: Affine) -> Transform {
     Transform::from_row(a as f32, b as f32, c as f32, d as f32, e as f32, f as f32)
 }
 
+fn with_opacity(c: [u8; 4], o: f64) -> [u8; 4] {
+    [c[0], c[1], c[2], (c[3] as f64 * o.clamp(0.0, 1.0)).round() as u8]
+}
+
 fn sk_paint(rgba: [u8; 4]) -> SkPaint<'static> {
     let mut paint = SkPaint::default();
     paint.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
@@ -242,12 +246,12 @@ pub fn draw_into(pixmap: &mut Pixmap, ev: &Evaluation, view: Affine, opts: &Rend
         let t = to_transform(item.transform.then(view));
         let mask = item_mask(ev, item, view, pixmap.width(), pixmap.height());
         if let Some(fill) = item.style.fill.resolve(opts.foreground) {
-            pixmap.fill_path(&path, &sk_paint(fill), FillRule::Winding, t, mask.as_ref());
+            pixmap.fill_path(&path, &sk_paint(with_opacity(fill, item.style.opacity)), FillRule::Winding, t, mask.as_ref());
         }
         if let Some(stroke) = item.style.stroke.resolve(opts.foreground)
             && item.style.width > 0.0
         {
-            pixmap.stroke_path(&path, &sk_paint(stroke), &sk_stroke(&item.style), t, mask.as_ref());
+            pixmap.stroke_path(&path, &sk_paint(with_opacity(stroke, item.style.opacity)), &sk_stroke(&item.style), t, mask.as_ref());
         }
     }
 }

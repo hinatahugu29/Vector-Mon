@@ -17,6 +17,7 @@
     "../recipes/plus.json",
     "../recipes/close.json",
     "../recipes/check.json",
-    "../recipes/chevron_right.json"
+    "../recipes/chevron_right.json",
+    "../recipes/done_duotone.json"
   ]
 }

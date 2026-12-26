@@ -38,7 +38,12 @@ fn assert_matches(r: &Recipe) {
 #[test]
 fn outline_matches_rendering_for_all_samples() {
     for (_, json) in SAMPLES {
-        let r = Recipe::from_json_str(json).unwrap();
+        let mut r = Recipe::from_json_str(json).unwrap();
+        // 輪郭は形だけを扱い不透明度を含めない（注意を出す）ので、形の比較では不透明にする
+        r.style.opacity = None;
+        for e in &mut r.entities {
+            e.style.opacity = None;
+        }
         assert_matches(&r);
     }
 }

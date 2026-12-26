@@ -19,7 +19,7 @@ fn clean(r: &Recipe) -> bool {
 #[test]
 fn basic_set_loads_and_every_icon_is_clean() {
     let (set, icons) = load_set(&set_path()).unwrap();
-    assert_eq!(icons.len(), 9);
+    assert_eq!(icons.len(), 10);
     for icon in &icons {
         let r = icon.recipe.as_ref().unwrap_or_else(|e| panic!("{}: {e}", icon.rel));
         assert!(clean(&set.apply(r)), "{}", icon.rel);
@@ -81,7 +81,7 @@ fn export_writes_all_files_and_reports_missing() {
     let dir = std::env::temp_dir().join(format!("vmon-set-test-{}", std::process::id()));
     let opts = ExportOptions { svg: true, outline_svg: true, png: Some(32), foreground: [0, 0, 0, 255] };
     let rep = export_set(&set, &icons, &dir, &opts);
-    assert_eq!(rep.written.len(), 27);
+    assert_eq!(rep.written.len(), 30);
     assert_eq!(rep.failed.len(), 1);
     assert!(dir.join("gear-outline.svg").exists());
     assert!(std::fs::read_to_string(dir.join("plus.svg")).unwrap().contains("<line"));
@@ -93,7 +93,7 @@ fn split_is_the_inverse_of_apply() {
     let (set, icons) = load_set(&set_path()).unwrap();
     for icon in &icons {
         let orig = icon.recipe.as_ref().unwrap();
-        let (raw, shared) = set.split(&set.apply(orig), orig);
+        let (raw, shared, _) = set.split(&set.apply(orig), orig);
         assert_eq!(&raw, orig, "{}", icon.rel);
         assert_eq!(shared, set.parameters);
     }
@@ -102,7 +102,7 @@ fn split_is_the_inverse_of_apply() {
     let mut edited = set.apply(orig);
     edited.parameters.get_mut("stroke_width").unwrap().value = Num::Lit(2.5);
     edited.parameters.get_mut("inset").unwrap().value = Num::Lit(4.0);
-    let (raw, shared) = set.split(&edited, orig);
+    let (raw, shared, _) = set.split(&edited, orig);
     assert_eq!(shared.get("stroke_width").unwrap().value, Num::Lit(2.5));
     assert_eq!(raw.parameters.get("stroke_width").unwrap().value, Num::Lit(2.0));
     assert_eq!(raw.parameters.get("inset").unwrap().value, Num::Lit(4.0));

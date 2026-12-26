@@ -11,7 +11,7 @@ use vmon_core::render::{RenderOptions, render_icon};
 use vmon_core::samples::SAMPLES;
 
 use crate::app::{BG_DARK, BG_LIGHT, FG_ON_DARK, FG_ON_LIGHT, VectorMonApp};
-use crate::widgets::{COLOR_BAD, COLOR_DIM, COLOR_EXPR, COLOR_OK, COLOR_SET, COLOR_WARN, num_field, text_field, value_label};
+use crate::widgets::{COLOR_BAD, COLOR_DIM, COLOR_EXPR, COLOR_OK, COLOR_SET, COLOR_WARN, NumEdit, NumField, text_field, value_label};
 
 pub const PREVIEW_SIZES: [u32; 5] = [16, 24, 32, 48, 64];
 
@@ -58,8 +58,10 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
         let values = [app.ev.width, app.ev.height, app.ev.padding];
         for (k, ((label, num), v)) in fields.into_iter().zip(values).enumerate() {
             ui.label(label);
-            if let Some(n) = num_field(ui, ("canvas", k), &num, 110.0) {
-                app.edit(None, |r| match k {
+            let field = NumField::new(ui, ("canvas", k), &num, 110.0);
+            let field = if k < 2 { field.step(Some(1.0)).range(Some(1.0), Some(4096.0)) } else { field.range(Some(0.0), None) };
+            if let Some(NumEdit { value: n, gesture }) = field.show(ui) {
+                app.edit(gesture.then_some("canvas-num"), |r| match k {
                     0 => r.canvas.width = n,
                     1 => r.canvas.height = n,
                     _ => r.canvas.padding = n,
@@ -111,8 +113,10 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
                         }
                     }
                 }
-                if let Some(n) = num_field(ui, ("param", i), &prm.value, 90.0) {
-                    app.edit(None, |r| r.parameters.0[i].value = n);
+                let field = NumField::new(ui, ("param", i), &prm.value, 90.0).step(prm.step).range(prm.min, prm.max);
+                if let Some(NumEdit { value: n, gesture }) = field.show(ui) {
+                    let key = format!("param-num-{i}");
+                    app.edit(gesture.then_some(key.as_str()), |r| r.parameters.0[i].value = n);
                 }
             });
         });
@@ -159,6 +163,12 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
             });
             app.new_param_name.clear();
         }
+    });
+
+    section(ui, "色とスタイル");
+    crate::style_ui::palette_section(app, ui);
+    egui::CollapsingHeader::new("既定のスタイル（全図形）").default_open(false).show(ui, |ui| {
+        crate::style_ui::style_grid(app, ui, crate::style_ui::StyleTarget::Default);
     });
 
     section(ui, "図形");
@@ -362,6 +372,7 @@ pub fn right_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Contex
     section(ui, "実寸プレビュー");
     preview(app, ui, ctx);
     pixel_check(app, ui);
+    crate::style_ui::color_notes_ui(app, ui);
 
     section(ui, "書き出し");
     ui.horizontal(|ui| {
@@ -450,9 +461,11 @@ fn inspector(app: &mut VectorMonApp, ui: &mut egui::Ui, i: usize) {
         for key in e.field_keys() {
             let cur = e.field(&key).cloned().unwrap_or(Num::Expr(String::new()));
             ui.label(RichText::new(&key).monospace());
-            if let Some(n) = num_field(ui, ("field", i, &key), &cur, 150.0) {
+            let step = if app.settings.snap > 0.0 { app.settings.snap } else { 0.1 };
+            if let Some(NumEdit { value: n, gesture }) = NumField::new(ui, ("field", i, &key), &cur, 150.0).step(Some(step)).show(ui) {
                 let key2 = key.clone();
-                app.edit(None, |r| {
+                let group = format!("field-num-{i}-{key}");
+                app.edit(gesture.then_some(group.as_str()), |r| {
                     r.entities[i].set_field(&key2, n);
                 });
             }
@@ -509,37 +522,8 @@ fn inspector(app: &mut VectorMonApp, ui: &mut egui::Ui, i: usize) {
             app.edit(None, |r| r.entities[i].hidden = h);
         }
     });
-    ui.label(RichText::new("スタイル（空欄は既定を使う）").small());
-    egui::Grid::new(("style", i)).num_columns(2).show(ui, |ui| {
-        for (label, cur) in [
-            ("stroke", e.style.stroke.clone()),
-            ("fill", e.style.fill.clone()),
-            ("cap", e.style.cap.clone()),
-            ("join", e.style.join.clone()),
-        ] {
-            ui.label(label);
-            if let Some(s) = text_field(ui, ("style", i, label), cur.as_deref().unwrap_or(""), 140.0, "既定") {
-                let v = (!s.trim().is_empty()).then(|| s.trim().to_string());
-                app.edit(None, |r| {
-                    let st = &mut r.entities[i].style;
-                    match label {
-                        "stroke" => st.stroke = v,
-                        "fill" => st.fill = v,
-                        "cap" => st.cap = v,
-                        _ => st.join = v,
-                    }
-                });
-            }
-            ui.end_row();
-        }
-        ui.label("stroke_width");
-        let cur = e.style.stroke_width.as_ref().map(Num::to_text).unwrap_or_default();
-        if let Some(s) = text_field(ui, ("style", i, "sw"), &cur, 140.0, "既定") {
-            let v = (!s.trim().is_empty()).then(|| Num::from_text(&s));
-            app.edit(None, |r| r.entities[i].style.stroke_width = v);
-        }
-        ui.end_row();
-    });
+    ui.label(RichText::new("スタイル（既定 = レシピ全体の既定に従う）").small());
+    crate::style_ui::style_grid(app, ui, crate::style_ui::StyleTarget::Entity(i));
 }
 
 fn preview(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -652,12 +636,15 @@ fn modifiers_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 ui.label(label);
                 let shown = cur.clone().unwrap_or(Num::Expr(String::new()));
-                if let Some(n) = num_field(ui, ("mod_num", mi, key.to_string()), &shown, 110.0) {
+                let step = if key == "count" { 1.0 } else if key == "step" { 5.0 } else { 0.5 };
+                let field = NumField::new(ui, ("mod_num", mi, key.to_string()), &shown, 110.0).step(Some(step)).allow_empty();
+                if let Some(NumEdit { value: n, gesture }) = field.show(ui) {
                     let v = match &n {
                         Num::Expr(s) if s.trim().is_empty() => None,
                         _ => Some(n),
                     };
-                    app.edit(None, |r| set(&mut r.modifiers[mi], v));
+                    let group = format!("mod-num-{mi}-{key}");
+                    app.edit(gesture.then_some(group.as_str()), |r| set(&mut r.modifiers[mi], v));
                 }
                 if cur.is_none() {
                     ui.label(RichText::new(format!("省略時 {def}")).color(COLOR_DIM).small());

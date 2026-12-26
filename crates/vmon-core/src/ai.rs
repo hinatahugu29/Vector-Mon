@@ -41,6 +41,9 @@ pub fn fix_request(recipe: &Recipe, ev: &Evaluation, request: &str) -> Option<St
     for i in &rep.issues {
         problems.push(format!("- [画素 {px}px] {}: {}", i.id, i.message));
     }
+    for n in crate::color::color_notes(recipe, ev) {
+        problems.push(format!("- [色] {n}"));
+    }
     let request = request.trim();
     if problems.is_empty() && request.is_empty() {
         return None;

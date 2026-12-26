@@ -102,7 +102,11 @@ impl VectorMonApp {
         let Some(st) = &mut self.set else { return };
         let Some(c) = st.current else { return };
         let Ok(orig) = &st.icons[c].recipe else { return };
-        let (raw, shared) = st.set.split(&self.recipe, orig);
+        let (raw, shared, colors) = st.set.split(&self.recipe, orig);
+        if colors != st.set.colors {
+            st.set.colors = colors;
+            st.set_dirty = true;
+        }
         if &raw != orig {
             st.icons[c].recipe = Ok(raw);
             st.icon_dirty[c] = true;
@@ -180,6 +184,23 @@ impl VectorMonApp {
         } else {
             st.set.parameters.0.retain(|p| p.name != name);
             format!("${name} をセット共通から外しました（このアイコンでは今の値を使います）")
+        };
+        st.set_dirty = true;
+        self.dirty = true;
+        self.sync_set();
+        self.set_status(true, msg);
+    }
+
+    /// 色をセット共通にする（true）／外して個別にする（false）。Undo の対象外。
+    pub fn set_color_shared(&mut self, name: &str, to_shared: bool) {
+        let Some(st) = &mut self.set else { return };
+        let msg = if to_shared {
+            let Some(v) = self.recipe.colors.get(name).cloned() else { return };
+            st.set.colors.insert(name.to_string(), v);
+            format!("色 ${name} をセット共通にしました")
+        } else {
+            st.set.colors.remove(name);
+            format!("色 ${name} をセット共通から外しました（このアイコンでは今の色を使います）")
         };
         st.set_dirty = true;
         self.dirty = true;

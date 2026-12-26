@@ -111,6 +111,8 @@ pub struct ResolvedStyle {
     pub width: f64,
     pub cap: Cap,
     pub join: Join,
+    /// 不透明度 0〜1（線と塗りの両方）。
+    pub opacity: f64,
 }
 
 impl Default for ResolvedStyle {
@@ -121,6 +123,7 @@ impl Default for ResolvedStyle {
             width: 2.0,
             cap: Cap::Round,
             join: Join::Round,
+            opacity: 1.0,
         }
     }
 }
@@ -491,10 +494,10 @@ impl<'r> Ctx<'r> {
         let mut s = ResolvedStyle::default();
         let pick = |a: &Option<String>, b: &Option<String>| b.clone().or_else(|| a.clone());
         if let Some(c) = pick(&base.stroke, &over.stroke) {
-            s.stroke = Paint::parse(&c).map_err(|m| format!("stroke: {m}"))?;
+            s.stroke = parse_named_paint(self.recipe, &c).map_err(|m| format!("stroke: {m}"))?;
         }
         if let Some(c) = pick(&base.fill, &over.fill) {
-            s.fill = Paint::parse(&c).map_err(|m| format!("fill: {m}"))?;
+            s.fill = parse_named_paint(self.recipe, &c).map_err(|m| format!("fill: {m}"))?;
         }
         if let Some(n) = over.stroke_width.as_ref().or(base.stroke_width.as_ref()) {
             s.width = self
@@ -503,6 +506,13 @@ impl<'r> Ctx<'r> {
             if s.width < 0.0 {
                 return Err("stroke_width が負の数です".into());
             }
+        }
+        if let Some(n) = over.opacity.as_ref().or(base.opacity.as_ref()) {
+            let o = self.eval_num(n, true).map_err(|m| format!("opacity: {m}"))?;
+            if !(0.0..=1.0).contains(&o) {
+                return Err(format!("opacity は 0〜1 です（{}）", crate::recipe::fmt_num(o)));
+            }
+            s.opacity = o;
         }
         if let Some(c) = pick(&base.cap, &over.cap) {
             s.cap = match c.as_str() {
@@ -579,9 +589,18 @@ pub fn evaluate(recipe: &Recipe) -> Evaluation {
             *v = 24.0;
         }
     }
+    for (name, v) in &recipe.colors {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            err(format!("colors.{name}"), "色の名前は英数字と _ にしてください".into(), &mut diags);
+        }
+        if let Err(m) = parse_named_paint(recipe, &format!("${name}")) {
+            err(format!("colors.{name}"), m, &mut diags);
+        }
+        let _ = v;
+    }
     let background = match &recipe.canvas.background {
         None => None,
-        Some(s) => match Paint::parse(s) {
+        Some(s) => match parse_named_paint(recipe, s) {
             Ok(Paint::Rgba(c)) => Some(c),
             Ok(_) => None,
             Err(m) => {
@@ -829,4 +848,24 @@ pub fn evaluate(recipe: &Recipe) -> Evaluation {
         constraints,
         diagnostics: diags,
     }
+}
+
+/// 色の指定を読む。`$名前` はレシピの `colors` から引く（名前付きの色の値に `$` は使えない）。
+pub fn parse_named_paint(recipe: &Recipe, s: &str) -> Result<Paint, String> {
+    let t = s.trim();
+    if let Some(name) = t.strip_prefix('$') {
+        let Some(v) = recipe.colors.get(name) else {
+            let known: Vec<&str> = recipe.colors.keys().map(String::as_str).collect();
+            return Err(if known.is_empty() {
+                format!("色「${name}」がありません（colors に定義してください）")
+            } else {
+                format!("色「${name}」がありません（colors: {}）", known.join(", "))
+            });
+        };
+        if v.trim().starts_with('$') {
+            return Err(format!("colors.{name} に別の色の名前は使えません（#rrggbb などで書きます）"));
+        }
+        return Paint::parse(v).map_err(|m| format!("colors.{name}: {m}"));
+    }
+    Paint::parse(t)
 }

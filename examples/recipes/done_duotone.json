@@ -1,0 +1,30 @@
+{
+  "format": "vector-mon/recipe",
+  "version": 1,
+  "name": "完了（2 色調）",
+  "canvas": { "width": 24, "height": 24, "padding": "$padding" },
+  "parameters": {
+    "padding": { "value": 2, "min": 0, "max": 5, "step": 0.5 },
+    "stroke_width": { "value": 2, "min": 0.5, "max": 3.5, "step": 0.25 },
+    "tint": { "value": 0.25, "min": 0, "max": 1, "step": 0.05 },
+    "mark": { "value": 4, "min": 2, "max": 6, "step": 0.5 }
+  },
+  "style": { "stroke": "currentColor", "fill": "none", "stroke_width": "$stroke_width", "cap": "round", "join": "round" },
+  "entities": [
+    {
+      "id": "disc", "type": "circle", "cx": "$cx", "cy": "$cy", "r": "$width / 2 - $padding",
+      "style": { "fill": "currentColor", "stroke": "none", "opacity": "$tint" }
+    },
+    {
+      "id": "check", "type": "polyline",
+      "points": [
+        ["$cx - $mark", "$cy"],
+        ["$cx - $mark / 4", "$cy + $mark * 3 / 4"],
+        ["$cx + $mark * 5 / 4", "$cy - $mark * 3 / 4"]
+      ]
+    }
+  ],
+  "constraints": [
+    { "type": "perpendicular", "a": "check.s0", "b": "check.s1", "note": "チェックの 2 本は直角" }
+  ]
+}

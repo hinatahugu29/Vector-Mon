@@ -29,6 +29,9 @@ fn style_attrs(s: &ResolvedStyle, base: &ResolvedStyle) -> String {
     if s.stroke != base.stroke {
         let _ = write!(out, r#" stroke="{}""#, paint_str(s.stroke));
     }
+    if (s.opacity - base.opacity).abs() > 1e-9 {
+        let _ = write!(out, r#" fill-opacity="{o}" stroke-opacity="{o}""#, o = n(s.opacity));
+    }
     if (s.width - base.width).abs() > 1e-9 {
         let _ = write!(out, r#" stroke-width="{}""#, n(s.width));
     }
@@ -188,6 +191,13 @@ pub fn to_svg(ev: &Evaluation, title: &str) -> String {
         cap = base.cap.as_str(),
         join = base.join.as_str(),
     );
+    if (base.opacity - 1.0).abs() > 1e-9 {
+        // 既定の不透明度は直後に挿入した属性で表す（ルートの svg 要素に付ける）
+        let o = n(base.opacity);
+        if let Some(pos) = out.rfind(">") {
+            out.insert_str(pos, &format!(r#" fill-opacity="{o}" stroke-opacity="{o}""#));
+        }
+    }
     if !title.is_empty() {
         let esc = title
             .replace('&', "&amp;")

@@ -59,13 +59,23 @@ Vector-Mon は、アイコンを「図形の集まり」ではなく「寸法と
 
 | 項目 | 値 |
 |---|---|
-| `stroke` | 線の色。`#rrggbb` / `#rrggbbaa` / `currentColor` / `none` |
+| `stroke` | 線の色。`#rrggbb` / `#rrggbbaa` / `currentColor` / `none` / `$名前`（colors の色） |
 | `fill` | 塗りの色（同上） |
 | `stroke_width` | 線幅（数値か式） |
 | `cap` | `butt` / `round` / `square` |
 | `join` | `miter` / `round` / `bevel` |
+| `opacity` | 不透明度 0〜1（線と塗りの両方。数値か式） |
 
 色は原則 `currentColor` にしてください（明背景・暗背景のどちらでも使えるアイコンになります）。
+
+2 色調にしたいときは、色を増やすより `currentColor` のまま `opacity`（例: `"$tint"`、0.25）で薄い面を作るのがおすすめです。
+固定色が要るとき（状態の赤・緑など）は、トップレベルの `colors` に名前を付けて定義し、`$名前` で使います。
+明るい背景（白）と暗い背景（#111827）の両方で 3:1 以上のコントラストがある色にしてください（アプリが確かめます）。
+
+```json
+"colors": { "danger": "#dc2626" },
+"entities": [ { "id": "badge", "type": "circle", "cx": 18, "cy": 6, "r": 3, "style": { "fill": "$danger", "stroke": "none" } } ]
+```
 
 ## 図形（entities）
 

@@ -221,6 +221,9 @@ pub fn outline(ev: &Evaluation, tol: f64) -> Outline {
     if ev.background.is_some() {
         notes.push("背景色は含めていません".into());
     }
+    if ev.scene.iter().any(|i| !i.construction && !i.cutter && i.style.opacity < 1.0) {
+        notes.push("不透明度（opacity）は含めていません（すべて不透明の形にしました）".into());
+    }
     Outline { shapes: total, notes }
 }
 
