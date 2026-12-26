@@ -741,6 +741,9 @@ impl eframe::App for VectorMonApp {
                     }
                 }
                 ui.separator();
+                ui.checkbox(&mut self.canvas.param_lock, "パラメータ調整")
+                    .on_hover_text("オンにすると、ドラッグで式の元のパラメータを動かします（Shift+ドラッグと同じ）");
+                ui.separator();
                 let sel = self.selected.is_some();
                 if ui.add_enabled(sel, egui::Button::new("複製 (Ctrl+D)")).clicked() {
                     self.duplicate_selected();

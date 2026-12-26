@@ -63,6 +63,10 @@ pub struct CanvasState {
     zoom: f32,
     pan: Vec2,
     pub tool: Tool,
+    /// このドラッグ中に Shift が押されたか（押したら離すまでパラメータ調整のまま）
+    param_mode: bool,
+    /// ツール帯の切り替え。オンなら Shift なしでもパラメータ調整ドラッグになる
+    pub param_lock: bool,
     pub drag: Option<Drag>,
     pub hover_world: Option<P>,
     texture: Option<egui::TextureHandle>,
@@ -75,6 +79,8 @@ impl Default for CanvasState {
             zoom: 1.0,
             pan: Vec2::ZERO,
             tool: Tool::Select,
+            param_mode: false,
+            param_lock: false,
             drag: None,
             hover_world: None,
             texture: None,
@@ -376,6 +382,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     let snap = if alt || app.settings.snap <= 0.0 { None } else { Some(app.settings.snap) };
     let pressed = ui.input(|i| i.pointer.primary_pressed());
     if pressed && response.hovered() && let Some(hp) = hover {
+        app.canvas.param_mode = false;
         let world = view.to_world(hp);
         if let Some(kind) = app.canvas.tool.kind() {
             let a = p(snap_v(world.x, snap), snap_v(world.y, snap));
@@ -408,7 +415,8 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     }
 
     if primary_down {
-        let shift = ui.input(|i| i.modifiers.shift);
+        app.canvas.param_mode |= app.canvas.param_lock || ui.input(|i| i.modifiers.shift);
+        let shift = app.canvas.param_mode;
         if let (Some(drag), Some(pos)) = (app.canvas.drag.as_mut(), ui.input(|i| i.pointer.interact_pos())) {
             let world = view.to_world(pos);
             let mut param_msg: Option<(bool, String)> = None;
