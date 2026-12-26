@@ -57,7 +57,20 @@ fn segments(g: &Geom) -> Vec<(P, P)> {
                 (P { x: x0, y: y1 - r }, P { x: x0, y: y0 + r }),
             ]
         }
-        Geom::Circle { .. } | Geom::Arc { .. } => Vec::new(),
+        Geom::Path { start, segs, .. } => {
+            // 直線の区間だけ（円弧は対象外）
+            let mut prev = *start;
+            let mut v = Vec::new();
+            for s in segs {
+                let e = s.end();
+                if matches!(s, crate::geom::Seg::Line(_)) {
+                    v.push((prev, e));
+                }
+                prev = e;
+            }
+            v
+        }
+        Geom::Circle { .. } | Geom::Arc { .. } | Geom::Ellipse { .. } => Vec::new(),
     }
 }
 

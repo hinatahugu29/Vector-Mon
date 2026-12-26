@@ -88,6 +88,8 @@ Vector-Mon は、アイコンを「図形の集まり」ではなく「寸法と
 | `rect` | `x, y, w, h`、角丸 `r`（省略時 0） | `tl`, `tr`, `br`, `bl`, `center` |
 | `circle` | `cx, cy, r` | `center` |
 | `arc` | `cx, cy, r, start, end`（度。start から end へ時計回り） | `center`, `start`, `end`, `mid` |
+| `ellipse` | `cx, cy, rx, ry` | `center`, `right`, `bottom` |
+| `polygon` | `cx, cy, r, sides`（3〜64）、`rotation`（最初の頂点の角度、省略時 -90 = 真上） | `p0`, `p1`, …（頂点） |
 
 共通の項目:
 
@@ -96,7 +98,25 @@ Vector-Mon は、アイコンを「図形の集まり」ではなく「寸法と
 - `hidden: true`: 非表示
 - `lock: ["x", "y"]`: 拘束ソルバーに動かさせない項目
 
-ベジェ曲線、文字、グラデーション、ブーリアン演算は**使えません**。円弧・角丸・折れ線の組み合わせで表してください。
+追加の項目（書いたときだけ効く。数値か式）:
+
+| 項目 | 使える図形 | 意味 |
+|---|---|---|
+| `close` | `arc` | 閉じ方。`"open"`（既定、線だけ）・`"chord"`（両端を直線で結ぶ弓形。180° なら**半円**）・`"pie"`（中心と結ぶ**扇形**） |
+| `round` | `polyline`・`polygon` | 角丸の半径（辺の半分まで）。開いた折れ線の両端は丸めない |
+| `inner` | `polygon` | 星の内側の半径（書くと**星**。頂点は 2 × sides） |
+| `trim_start`, `trim_end` | `line`・開いた `polyline`・`arc` | **トリム**: 長さの割合 0〜1 で、描く範囲の始まりと終わり（ゲージ・進み具合など） |
+
+閉じた円弧・角丸・トリムをしても、代表点（`start`・`p1` など）と `.項目` は元の図形のままです。
+
+```json
+{ "id": "half", "type": "arc", "cx": 12, "cy": 12, "r": 8, "start": 180, "end": 360, "close": "chord" }
+{ "id": "star", "type": "polygon", "cx": 12, "cy": 12, "r": 9, "sides": 5, "inner": 4, "round": 1 }
+{ "id": "value", "type": "arc", "cx": 12, "cy": 13, "r": 8, "start": 150, "end": 390, "trim_end": "$level" }
+```
+
+ベジェ曲線、文字、グラデーションは**使えません**。円弧・楕円・角丸・折れ線の組み合わせで表してください。
+他の図形との交点で切る CAD のトリムもありません（割合のトリムか、モディファイアの `subtract` を使ってください）。
 
 ## 式
 

@@ -1,0 +1,199 @@
+//! 図形の一般化（楕円・正多角形・星・閉じた円弧・角丸・トリム）と、パラメータの簡便化。
+use vmon_core::edit::{create_missing_param, promote_to_param};
+use vmon_core::eval::{Level, evaluate};
+use vmon_core::geom::{Geom, p};
+use vmon_core::outline::outline;
+use vmon_core::recipe::{Entity, Num, Recipe, replace_param_ref};
+use vmon_core::render::geom_path;
+use vmon_core::svg::to_svg;
+
+fn recipe(entities: &str) -> Recipe {
+    Recipe::from_json_str(&format!(
+        r#"{{ "format": "vector-mon/recipe", "version": 1, "canvas": {{ "width": 24, "height": 24 }},
+             "parameters": {{ "r": 6, "r2": 3 }},
+             "style": {{ "stroke": "currentColor", "fill": "none", "stroke_width": 2 }},
+             "entities": [{entities}] }}"#
+    ))
+    .unwrap()
+}
+
+fn errors(r: &Recipe) -> Vec<String> {
+    evaluate(r).diagnostics.iter().filter(|d| d.level == Level::Error).map(|d| format!("{}: {}", d.place, d.message)).collect()
+}
+
+fn geom(r: &Recipe, i: usize) -> Geom {
+    evaluate(r).entities[i].clone().unwrap().geom
+}
+
+#[test]
+fn ellipse_draws_and_exports() {
+    let r = recipe(r#"{ "id": "e", "type": "ellipse", "cx": 12, "cy": 12, "rx": 8, "ry": 4 }"#);
+    assert!(errors(&r).is_empty(), "{:?}", errors(&r));
+    let g = geom(&r, 0);
+    assert!(g.is_closed() && g.contains(p(19.0, 12.0)) && !g.contains(p(12.0, 17.0)));
+    assert!(to_svg(&evaluate(&r), "").contains(r#"<ellipse cx="12" cy="12" rx="8" ry="4""#));
+    assert!(geom_path(&g).is_some());
+    let mut bad = r.clone();
+    bad.entities[0].rx = Some(Num::lit(-1.0));
+    assert!(errors(&bad).iter().any(|e| e.contains("rx")));
+}
+
+#[test]
+fn semicircle_and_pie_are_closed_arcs() {
+    let r = recipe(
+        r#"{ "id": "half", "type": "arc", "cx": 12, "cy": 12, "r": 8, "start": 180, "end": 360, "close": "chord" },
+           { "id": "pie", "type": "arc", "cx": 12, "cy": 12, "r": 8, "start": -90, "end": 0, "close": "pie" },
+           { "id": "open", "type": "arc", "cx": 12, "cy": 12, "r": 8, "start": 0, "end": 90 }"#,
+    );
+    assert!(errors(&r).is_empty(), "{:?}", errors(&r));
+    let half = geom(&r, 0);
+    // 上半分（y 下向きで 180→360 は上側）が内側、下側は外
+    assert!(half.is_closed() && half.contains(p(12.0, 8.0)) && !half.contains(p(12.0, 15.0)));
+    // 代表点は元の円弧のまま（参照・拘束はそのまま使える）
+    assert!(half.point("start").unwrap().dist(p(4.0, 12.0)) < 1e-9);
+    let pie = geom(&r, 1);
+    assert!(pie.contains(p(15.0, 9.0)) && !pie.contains(p(9.0, 9.0)));
+    assert!(!geom(&r, 2).is_closed());
+    let svg = to_svg(&evaluate(&r), "");
+    assert!(svg.contains("A8 8 0 0 1 20 12 Z"), "{svg}");
+    let mut bad = r.clone();
+    bad.entities[0].close = Some("round".into());
+    assert!(errors(&bad).iter().any(|e| e.contains("close")));
+}
+
+#[test]
+fn full_circle_chord_exports_as_two_arcs() {
+    let r = recipe(r#"{ "id": "a", "type": "arc", "cx": 12, "cy": 12, "r": 8, "start": 0, "end": 360, "close": "chord" }"#);
+    let svg = to_svg(&evaluate(&r), "");
+    assert_eq!(svg.matches(" A8 8").count(), 2, "{svg}");
+}
+
+#[test]
+fn polygon_and_star() {
+    let r = recipe(
+        r#"{ "id": "hex", "type": "polygon", "cx": 12, "cy": 12, "r": 8, "sides": 6 },
+           { "id": "star", "type": "polygon", "cx": 12, "cy": 12, "r": 9, "sides": 5, "inner": 4 }"#,
+    );
+    assert!(errors(&r).is_empty(), "{:?}", errors(&r));
+    let Geom::Polyline { pts, closed } = geom(&r, 0) else { panic!() };
+    assert!(closed && pts.len() == 6);
+    // 既定の向きは最初の頂点が真上
+    assert!(pts[0].dist(p(12.0, 4.0)) < 1e-9);
+    let Geom::Polyline { pts, .. } = geom(&r, 1) else { panic!() };
+    assert_eq!(pts.len(), 10);
+    assert!((pts[1].dist(p(12.0, 12.0)) - 4.0).abs() < 1e-9);
+    // 頂点は p0, p1, … で参照できる
+    assert!(geom(&r, 1).point("p2").is_some());
+    let mut bad = r.clone();
+    bad.entities[0].sides = Some(Num::lit(2.0));
+    assert!(errors(&bad).iter().any(|e| e.contains("sides")));
+    // 輪郭にもできる
+    assert!(outline(&evaluate(&r), 0.05).contour_count() >= 1);
+}
+
+#[test]
+fn rounded_corners_are_tangent_arcs() {
+    let r = recipe(
+        r#"{ "id": "tri", "type": "polygon", "cx": 12, "cy": 12, "r": 9, "sides": 3, "round": 2 },
+           { "id": "pl", "type": "polyline", "points": [[4, 18], [12, 6], [20, 18]], "round": 3 }"#,
+    );
+    assert!(errors(&r).is_empty(), "{:?}", errors(&r));
+    for i in 0..2 {
+        let g = geom(&r, i);
+        let Geom::Path { segs, .. } = &g else { panic!("{g:?}") };
+        assert!(segs.iter().any(|s| matches!(s, vmon_core::geom::Seg::Arc { .. })));
+        // 角は丸めた分だけ内側（尖った頂点から離れる）
+        let corner = if i == 0 { p(12.0, 3.0) } else { p(12.0, 6.0) };
+        let near = g.flatten(0.01).iter().flat_map(|(v, _)| v.clone()).map(|q| q.dist(corner)).fold(f64::INFINITY, f64::min);
+        assert!(near > 0.3, "{near}");
+    }
+    // 開いた折れ線の両端はそのまま
+    let Geom::Path { start, segs, .. } = geom(&r, 1) else { panic!() };
+    assert_eq!(start, p(4.0, 18.0));
+    assert_eq!(segs.last().unwrap().end(), p(20.0, 18.0));
+    assert!(to_svg(&evaluate(&r), "").contains(" A"));
+    // 辺より大きい半径は辺の半分で止まる（壊れない）
+    let mut big = r.clone();
+    big.entities[1].round = Some(Num::lit(100.0));
+    assert!(errors(&big).is_empty());
+}
+
+#[test]
+fn trim_line_polyline_and_arc() {
+    let r = recipe(
+        r#"{ "id": "l", "type": "line", "x1": 0, "y1": 12, "x2": 20, "y2": 12, "trim_start": 0.25, "trim_end": 0.75 },
+           { "id": "pl", "type": "polyline", "points": [[0, 0], [10, 0], [10, 10]], "trim_end": 0.75 },
+           { "id": "a", "type": "arc", "cx": 12, "cy": 12, "r": 8, "start": 0, "end": 180, "trim_end": 0.5 }"#,
+    );
+    assert!(errors(&r).is_empty(), "{:?}", errors(&r));
+    let Geom::Path { start, segs, .. } = geom(&r, 0) else { panic!() };
+    assert_eq!(start, p(5.0, 12.0));
+    assert_eq!(segs[0].end(), p(15.0, 12.0));
+    // 元の図形の代表点は変わらない
+    assert_eq!(geom(&r, 0).point("p2"), Some(p(20.0, 12.0)));
+    let Geom::Path { segs, .. } = geom(&r, 1) else { panic!() };
+    assert!(segs.last().unwrap().end().dist(p(10.0, 5.0)) < 1e-9);
+    let Geom::Path { segs, .. } = geom(&r, 2) else { panic!() };
+    assert!(segs[0].end().dist(p(12.0, 20.0)) < 1e-9);
+    // 範囲外・逆順はエラー
+    let mut bad = r.clone();
+    bad.entities[0].trim_start = Some(Num::lit(0.9));
+    assert!(errors(&bad).iter().any(|e| e.contains("trim_start")));
+    // 式でも書ける
+    let mut ex = r.clone();
+    ex.entities[0].trim_end = Some(Num::Expr("$r2 / 4".into()));
+    assert!(errors(&ex).is_empty(), "{:?}", errors(&ex));
+}
+
+#[test]
+fn optional_fields_round_trip_and_are_edited_by_key() {
+    let r = recipe(r#"{ "id": "s", "type": "polygon", "cx": 12, "cy": 12, "r": 9, "sides": 5, "inner": "$r2" }"#);
+    let e = &r.entities[0];
+    assert!(e.field_keys().contains(&"inner".to_string()));
+    assert!(!e.field_keys().contains(&"round".to_string()));
+    let back = Recipe::from_json_str(&r.to_json_pretty()).unwrap();
+    assert_eq!(back, r);
+    let mut e2 = e.clone();
+    e2.clear_optional("inner");
+    assert!(e2.inner.is_none());
+    for preset in ["semicircle", "pie", "triangle", "star"] {
+        let mut r2 = recipe("");
+        r2.entities.push(Entity::new_preset(preset, "x".into()).unwrap());
+        assert!(errors(&r2).is_empty(), "{preset}: {:?}", errors(&r2));
+        assert!(geom(&r2, 0).is_closed(), "{preset}");
+    }
+}
+
+#[test]
+fn promote_and_create_parameters() {
+    let mut r = recipe(r#"{ "id": "dot", "type": "circle", "cx": 12, "cy": 12, "r": 5 }"#);
+    let name = promote_to_param(&mut r, 0, "r", 0.5).unwrap();
+    assert_eq!(name, "dot_r");
+    assert_eq!(r.entities[0].r, Some(Num::Expr("$dot_r".into())));
+    let p = r.parameters.get("dot_r").unwrap();
+    assert_eq!((p.value.clone(), p.min, p.step), (Num::lit(5.0), Some(0.0), Some(0.5)));
+    assert!(errors(&r).is_empty());
+    // 2 回目は別の名前、式の項目は対象外
+    r.entities[0].cx = Some(Num::lit(12.0));
+    assert_eq!(promote_to_param(&mut r, 0, "cx", 1.0).as_deref(), Some("dot_cx"));
+    assert_eq!(promote_to_param(&mut r, 0, "r", 1.0), None);
+    // 未定義の $名前 は今の値で作る。既にある名前・式は作らない
+    assert_eq!(create_missing_param(&mut r, &Num::Expr("$gap".into()), 2.0, 0.5).as_deref(), Some("gap"));
+    assert_eq!(create_missing_param(&mut r, &Num::Expr("$gap".into()), 2.0, 0.5), None);
+    assert_eq!(create_missing_param(&mut r, &Num::Expr("$gap + 1".into()), 2.0, 0.5), None);
+    assert_eq!(r.parameters.get("gap").unwrap().value, Num::lit(2.0));
+}
+
+#[test]
+fn rename_param_rewrites_only_whole_names() {
+    assert_eq!(replace_param_ref("$r + $r2 - $r*2", "r", "rad"), ("$rad + $r2 - $rad*2".to_string(), 2));
+    let mut r = recipe(
+        r#"{ "id": "a", "type": "circle", "cx": 12, "cy": 12, "r": "$r" },
+           { "id": "b", "type": "circle", "cx": 12, "cy": 12, "r": "$r2 + $r / 2" }"#,
+    );
+    assert_eq!(r.rename_param("r", "rad"), Some(2));
+    assert_eq!(r.entities[1].r, Some(Num::Expr("$r2 + $rad / 2".into())));
+    assert!(errors(&r).is_empty(), "{:?}", errors(&r));
+    assert_eq!(r.rename_param("rad", "r2"), None);
+    assert_eq!(r.rename_param("rad", "bad-name"), None);
+}

@@ -8,4 +8,6 @@ pub const SAMPLES: &[(&str, &str)] = &[
     ("家（左右ミラー）", include_str!("../../../examples/recipes/house.json")),
     ("フォルダに追加（引き算）", include_str!("../../../examples/recipes/folder_add.json")),
     ("完了（2 色調）", include_str!("../../../examples/recipes/done_duotone.json")),
+    ("お気に入り（角丸の星）", include_str!("../../../examples/recipes/star_rounded.json")),
+    ("ゲージ（トリムした円弧）", include_str!("../../../examples/recipes/gauge.json")),
 ];

@@ -19,7 +19,7 @@ fn clean(r: &Recipe) -> bool {
 #[test]
 fn basic_set_loads_and_every_icon_is_clean() {
     let (set, icons) = load_set(&set_path()).unwrap();
-    assert_eq!(icons.len(), 10);
+    assert_eq!(icons.len(), 12);
     for icon in &icons {
         let r = icon.recipe.as_ref().unwrap_or_else(|e| panic!("{}: {e}", icon.rel));
         assert!(clean(&set.apply(r)), "{}", icon.rel);
@@ -81,7 +81,7 @@ fn export_writes_all_files_and_reports_missing() {
     let dir = std::env::temp_dir().join(format!("vmon-set-test-{}", std::process::id()));
     let opts = ExportOptions { svg: true, outline_svg: true, png: Some(32), foreground: [0, 0, 0, 255] };
     let rep = export_set(&set, &icons, &dir, &opts);
-    assert_eq!(rep.written.len(), 30);
+    assert_eq!(rep.written.len(), 36);
     assert_eq!(rep.failed.len(), 1);
     assert!(dir.join("gear-outline.svg").exists());
     assert!(std::fs::read_to_string(dir.join("plus.svg")).unwrap().contains("<line"));

@@ -18,6 +18,8 @@
     "../recipes/close.json",
     "../recipes/check.json",
     "../recipes/chevron_right.json",
-    "../recipes/done_duotone.json"
+    "../recipes/done_duotone.json",
+    "../recipes/star_rounded.json",
+    "../recipes/gauge.json"
   ]
 }

@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::constraints::{ConstraintStatus, check_constraint};
 use crate::expr::{self, Env, ExprError};
-use crate::geom::{Affine, Geom, P, p};
+use crate::geom::{Affine, ArcClose, Geom, P, Seg, closed_arc, normalized_sweep, p, polygon_points, rounded_polyline, trim_polyline};
 use crate::recipe::{ENTITY_KINDS, Entity, MODIFIER_KINDS, Num, Recipe, Style};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -411,6 +411,38 @@ impl<'r> Ctx<'r> {
         }
     }
 
+    /// トリムの範囲（書かれていなければ 0〜1）。値は `values` に足す。
+    fn optional_fields(&mut self, e: &Entity, values: &mut Vec<(String, f64)>) -> Result<(), String> {
+        for (k, _, _) in Entity::optional_schema(&e.kind) {
+            if e.field(k).is_some() {
+                let v = self.field(e, k, None)?;
+                values.push((k.to_string(), v));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 書かれた値、なければ既定値。
+fn opt(values: &[(String, f64)], k: &str, default: f64) -> f64 {
+    values.iter().find(|(n, _)| n == k).map_or(default, |(_, v)| *v)
+}
+
+/// トリムの範囲（書かれていなければ 0〜1）。
+fn trim(values: &[(String, f64)]) -> Result<(f64, f64), String> {
+        let t0 = opt(values, "trim_start", 0.0);
+        let t1 = opt(values, "trim_end", 1.0);
+        if !(0.0..=1.0).contains(&t0) || !(0.0..=1.0).contains(&t1) {
+            return Err("trim_start, trim_end は 0〜1 です".into());
+        }
+        if t0 >= t1 {
+            return Err("trim_start は trim_end より小さくしてください".into());
+        }
+        Ok((t0, t1))
+    }
+
+impl Ctx<'_> {
+
     fn build_entity(&mut self, e: &Entity) -> Result<EntityEval, String> {
         let mut values = Vec::new();
         let kind = e.kind.as_str();
@@ -437,21 +469,65 @@ impl<'r> Ctx<'r> {
                 values.push((format!("points.{i}.y"), y));
                 out.push(p(x, y));
             }
-            Geom::Polyline {
-                pts: out,
-                closed: e.closed,
+            self.optional_fields(e, &mut values)?;
+            let round = opt(&values, "round", 0.0);
+            let (t0, t1) = trim(&values)?;
+            let base = Geom::Polyline { pts: out.clone(), closed: e.closed };
+            let trimmed = !e.closed && (t0 > 0.0 || t1 < 1.0);
+            let pts = if trimmed { trim_polyline(&out, t0, t1) } else { out };
+            if round > 0.0 && pts.len() >= 3 {
+                let (start, segs) = rounded_polyline(&pts, e.closed, round);
+                Geom::Path { start, segs, closed: e.closed, base: Box::new(base) }
+            } else if trimmed {
+                Geom::Path { start: pts[0], segs: pts[1..].iter().map(|q| Seg::Line(*q)).collect(), closed: false, base: Box::new(base) }
+            } else {
+                base
             }
         } else {
             for (key, default) in Entity::scalar_schema(kind) {
                 let v = self.field(e, key, *default)?;
                 values.push((key.to_string(), v));
             }
+            self.optional_fields(e, &mut values)?;
             let g = |k: &str| values.iter().find(|(n, _)| n == k).map_or(0.0, |(_, v)| *v);
             match kind {
-                "line" => Geom::Line {
-                    a: p(g("x1"), g("y1")),
-                    b: p(g("x2"), g("y2")),
-                },
+                "line" => {
+                    let (a, b) = (p(g("x1"), g("y1")), p(g("x2"), g("y2")));
+                    let (t0, t1) = trim(&values)?;
+                    let base = Geom::Line { a, b };
+                    if t0 > 0.0 || t1 < 1.0 {
+                        let at = |t: f64| a.add(b.sub(a).scale(t));
+                        Geom::Path { start: at(t0), segs: vec![Seg::Line(at(t1))], closed: false, base: Box::new(base) }
+                    } else {
+                        base
+                    }
+                }
+                "ellipse" => {
+                    if g("rx") < 0.0 || g("ry") < 0.0 {
+                        return Err("rx, ry は 0 以上です".into());
+                    }
+                    Geom::Ellipse { c: p(g("cx"), g("cy")), rx: g("rx"), ry: g("ry") }
+                }
+                "polygon" => {
+                    let n = g("sides").round();
+                    if !(3.0..=64.0).contains(&n) {
+                        return Err("sides は 3〜64 です".into());
+                    }
+                    if g("r") < 0.0 {
+                        return Err("r が負の数です".into());
+                    }
+                    let inner = e.inner.as_ref().map(|_| opt(&values, "inner", 0.0));
+                    let round = opt(&values, "round", 0.0);
+                    let c = p(g("cx"), g("cy"));
+                    let pts = polygon_points(c, g("r"), n as usize, g("rotation"), inner);
+                    let base = Geom::Polyline { pts: pts.clone(), closed: true };
+                    if round > 0.0 {
+                        let (start, segs) = rounded_polyline(&pts, true, round);
+                        Geom::Path { start, segs, closed: true, base: Box::new(base) }
+                    } else {
+                        base
+                    }
+                }
                 "rect" => Geom::Rect {
                     x: g("x"),
                     y: g("y"),
@@ -472,11 +548,22 @@ impl<'r> Ctx<'r> {
                     if g("r") < 0.0 {
                         return Err("r が負の数です".into());
                     }
-                    Geom::Arc {
-                        c: p(g("cx"), g("cy")),
-                        r: g("r"),
-                        start: g("start"),
-                        end: g("end"),
+                    let (c, r) = (p(g("cx"), g("cy")), g("r"));
+                    let base = Geom::Arc { c, r, start: g("start"), end: g("end") };
+                    let close = match e.close.as_deref() {
+                        None | Some("open") => ArcClose::Open,
+                        Some("chord") => ArcClose::Chord,
+                        Some("pie") => ArcClose::Pie,
+                        Some(o) => return Err(format!("close「{o}」は使えません（open / chord / pie）")),
+                    };
+                    let (t0, t1) = trim(&values)?;
+                    let (s, en) = normalized_sweep(g("start"), g("end"));
+                    let (s, en) = (s + (en - s) * t0, s + (en - s) * t1);
+                    if close == ArcClose::Open && t0 <= 0.0 && t1 >= 1.0 {
+                        base
+                    } else {
+                        let (start, segs, closed) = closed_arc(c, r, s, en, close);
+                        Geom::Path { start, segs, closed, base: Box::new(base) }
                     }
                 }
             }

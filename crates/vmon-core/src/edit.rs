@@ -6,7 +6,7 @@
 
 use crate::eval::Evaluation;
 use crate::geom::{Geom, P, p};
-use crate::recipe::{Num, Recipe};
+use crate::recipe::{Num, Param, Recipe};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum HandleKind {
@@ -18,6 +18,8 @@ pub enum HandleKind {
     Radius,
     /// 円弧の角度（start / end）。
     ArcAngle { key: String },
+    /// 楕円の右下（rx, ry を変える）。
+    EllipseSize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -61,11 +63,32 @@ pub fn handles(recipe: &Recipe, ev: &Evaluation, entity: usize) -> Vec<Handle> {
     let Some(Ok(ee)) = ev.entities.get(entity) else {
         return Vec::new();
     };
+    if recipe.entities.get(entity).is_some_and(|e| e.kind == "polygon") {
+        // 正多角形・星は中心と外側の半径（最初の頂点）で動かす
+        let c = p(ee.value("cx").unwrap_or(0.0), ee.value("cy").unwrap_or(0.0));
+        let r = ee.value("r").unwrap_or(0.0);
+        let a = ee.value("rotation").unwrap_or(-90.0).to_radians();
+        let pt = HandleKind::Point { x: "cx".into(), y: "cy".into() };
+        return vec![
+            mk(recipe, entity, "center", c, pt, &["cx", "cy"]),
+            mk(recipe, entity, "radius", p(c.x + r * a.cos(), c.y + r * a.sin()), HandleKind::Radius, &["r"]),
+        ];
+    }
+    geom_handles(recipe, entity, &ee.geom)
+}
+
+fn geom_handles(recipe: &Recipe, entity: usize, g: &Geom) -> Vec<Handle> {
     let pt = |x: &str, y: &str| HandleKind::Point {
         x: x.into(),
         y: y.into(),
     };
-    match &ee.geom {
+    match g {
+        // 角丸・閉じた円弧・多角形・トリムは、元の図形の代表点で編集する
+        Geom::Path { base, .. } => geom_handles(recipe, entity, base),
+        Geom::Ellipse { c, rx, ry } => vec![
+            mk(recipe, entity, "center", *c, pt("cx", "cy"), &["cx", "cy"]),
+            mk(recipe, entity, "size", p(c.x + rx, c.y + ry), HandleKind::EllipseSize, &["rx", "ry"]),
+        ],
         Geom::Line { a, b } => vec![
             mk(recipe, entity, "p1", *a, pt("x1", "y1"), &["x1", "y1"]),
             mk(recipe, entity, "p2", *b, pt("x2", "y2"), &["x2", "y2"]),
@@ -172,8 +195,15 @@ pub fn drag_handle(
             write(recipe, h.entity, "w", snap(to.x, step) - x0, &mut res);
             write(recipe, h.entity, "h", snap(to.y, step) - y0, &mut res);
         }
+        HandleKind::EllipseSize => {
+            let cx = ee.value("cx").unwrap_or(0.0);
+            let cy = ee.value("cy").unwrap_or(0.0);
+            write(recipe, h.entity, "rx", snap((to.x - cx).abs(), step), &mut res);
+            write(recipe, h.entity, "ry", snap((to.y - cy).abs(), step), &mut res);
+        }
         HandleKind::Radius => {
-            if let Some((c, _)) = ee.geom.as_circle() {
+            let c = ee.geom.as_circle().map(|(c, _)| c).or_else(|| Some(p(ee.value("cx")?, ee.value("cy")?)));
+            if let Some(c) = c {
                 write(recipe, h.entity, "r", snap(to.dist(c), step).max(0.0), &mut res);
             }
         }
@@ -255,6 +285,63 @@ pub fn freeze_field(recipe: &mut Recipe, ev: &Evaluation, entity: usize, key: &s
         return false;
     }
     recipe.entities[entity].set_field(key, Num::lit(v))
+}
+
+/// 項目名から、パラメータ名の案を作る（`badge` の `cx` → `badge_cx`、`points.1.x` → `badge_p1x`）。
+pub fn suggest_param_name(recipe: &Recipe, entity_id: &str, key: &str) -> String {
+    let key = match key.strip_prefix("points.") {
+        Some(rest) => format!("p{}", rest.replace('.', "")),
+        None => key.to_string(),
+    };
+    let base: String = format!("{entity_id}_{key}")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect();
+    unique_param_name(recipe, &base)
+}
+
+fn unique_param_name(recipe: &Recipe, base: &str) -> String {
+    if recipe.parameters.get(base).is_none() {
+        return base.to_string();
+    }
+    (2..).map(|n| format!("{base}{n}")).find(|n| recipe.parameters.get(n).is_none()).unwrap()
+}
+
+/// パラメータの範囲と刻みの案（値の大きさから）。
+pub fn suggest_param_range(recipe: &Recipe, value: f64, step: f64) -> (Option<f64>, Option<f64>, Option<f64>) {
+    let size = match (&recipe.canvas.width, &recipe.canvas.height) {
+        (Num::Lit(w), Num::Lit(h)) => w.max(*h),
+        _ => 24.0,
+    };
+    let min = if value >= 0.0 { 0.0 } else { (value * 2.0).min(-size) };
+    let max = (value * 2.0).max(size / 2.0).max(min + step);
+    (Some(min), Some(max), Some(step))
+}
+
+/// 図形の項目（数値）をパラメータにする: 今の値で `$名前` を作り、項目を `$名前` に置き換える。
+/// 作った名前を返す。項目が式なら何もしない。
+pub fn promote_to_param(recipe: &mut Recipe, entity: usize, key: &str, step: f64) -> Option<String> {
+    let e = recipe.entities.get(entity)?;
+    let Some(Num::Lit(v)) = e.field(key).cloned() else {
+        return None;
+    };
+    let name = suggest_param_name(recipe, &e.id, key);
+    let (min, max, step) = suggest_param_range(recipe, v, step);
+    recipe.parameters.0.push(Param { name: name.clone(), value: Num::lit(v), min, max, step });
+    recipe.entities[entity].set_field(key, Num::Expr(format!("${name}")));
+    Some(name)
+}
+
+/// 入力が未定義のパラメータ 1 つだけ（`$gap`）なら、そのパラメータを `value` で作る。作ったら名前を返す。
+pub fn create_missing_param(recipe: &mut Recipe, n: &Num, value: f64, step: f64) -> Option<String> {
+    let Num::Expr(s) = n else { return None };
+    let name = s.trim().strip_prefix('$')?;
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || recipe.parameters.get(name).is_some() {
+        return None;
+    }
+    let (min, max, step) = suggest_param_range(recipe, value, step);
+    recipe.parameters.0.push(Param { name: name.to_string(), value: Num::lit(value), min, max, step });
+    Some(name.to_string())
 }
 
 /// キャンバス上の点に最も近い図形（複製に当たったら元の図形）を返す。`tol` はワールド単位。

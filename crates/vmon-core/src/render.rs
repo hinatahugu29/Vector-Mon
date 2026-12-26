@@ -29,6 +29,26 @@ impl RenderOptions {
 pub fn geom_path(g: &Geom) -> Option<Path> {
     let mut pb = PathBuilder::new();
     match g {
+        Geom::Ellipse { c, rx, ry } => {
+            let r = tiny_skia::Rect::from_xywh((c.x - rx.abs()) as f32, (c.y - ry.abs()) as f32, (2.0 * rx.abs()) as f32, (2.0 * ry.abs()) as f32)?;
+            return PathBuilder::from_oval(r);
+        }
+        Geom::Path { start, segs, closed, .. } => {
+            pb.move_to(start.x as f32, start.y as f32);
+            for s in segs {
+                match s {
+                    crate::geom::Seg::Line(q) => pb.line_to(q.x as f32, q.y as f32),
+                    crate::geom::Seg::Arc { c, r, start, sweep } => {
+                        for (c1, c2, q) in arc_to_cubics(*c, *r, *start, start + sweep) {
+                            pb.cubic_to(c1.x as f32, c1.y as f32, c2.x as f32, c2.y as f32, q.x as f32, q.y as f32);
+                        }
+                    }
+                }
+            }
+            if *closed {
+                pb.close();
+            }
+        }
         Geom::Line { a, b } => {
             pb.move_to(a.x as f32, a.y as f32);
             pb.line_to(b.x as f32, b.y as f32);

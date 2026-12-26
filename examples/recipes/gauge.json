@@ -1,0 +1,28 @@
+{
+  "format": "vector-mon/recipe",
+  "version": 1,
+  "name": "ゲージ（トリムした円弧）",
+  "canvas": { "width": 24, "height": 24, "padding": "$padding" },
+  "parameters": {
+    "padding": { "value": 2, "min": 0, "max": 5, "step": 0.5 },
+    "stroke_width": { "value": 2, "min": 0.5, "max": 3.5, "step": 0.25 },
+    "level": { "value": 0.6, "min": 0.05, "max": 1, "step": 0.05 },
+    "sweep": { "value": 240, "min": 180, "max": 300, "step": 10 }
+  },
+  "style": { "stroke": "currentColor", "fill": "none", "stroke_width": "$stroke_width", "cap": "round", "join": "round" },
+  "entities": [
+    {
+      "id": "track", "type": "arc", "cx": "$cx", "cy": "$cy + 1", "r": "$width / 2 - $padding - 1",
+      "start": "90 + (360 - $sweep) / 2", "end": "90 + (360 + $sweep) / 2",
+      "style": { "opacity": 0.3 }
+    },
+    {
+      "id": "value", "type": "arc", "cx": "@track.cx", "cy": "@track.cy", "r": "@track.r",
+      "start": "@track.start", "end": "@track.end", "trim_end": "$level"
+    },
+    {
+      "id": "hub", "type": "circle", "cx": "@track.cx", "cy": "@track.cy", "r": 1.5,
+      "style": { "fill": "currentColor", "stroke": "none" }
+    }
+  ]
+}

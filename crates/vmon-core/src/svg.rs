@@ -69,6 +69,40 @@ fn points_str(pts: &[crate::geom::P]) -> String {
 
 fn element(g: &Geom) -> Option<String> {
     Some(match g {
+        Geom::Ellipse { c, rx, ry } => format!(r#"<ellipse cx="{}" cy="{}" rx="{}" ry="{}""#, n(c.x), n(c.y), n(rx.abs()), n(ry.abs())),
+        Geom::Path { start, segs, closed, .. } => {
+            let mut d = format!("M{} {}", n(start.x), n(start.y));
+            for s in segs {
+                match s {
+                    crate::geom::Seg::Line(q) => {
+                        let _ = write!(d, " L{} {}", n(q.x), n(q.y));
+                    }
+                    crate::geom::Seg::Arc { c, r, start, sweep } => {
+                        // SVG の円弧は 360° を 1 回で描けないので半分ずつ
+                        let parts = if sweep.abs() > 359.0 { 2 } else { 1 };
+                        for k in 0..parts {
+                            let a1 = start + sweep * (k + 1) as f64 / parts as f64;
+                            let sw = sweep / parts as f64;
+                            let (es, ec) = a1.to_radians().sin_cos();
+                            let _ = write!(
+                                d,
+                                " A{} {} 0 {} {} {} {}",
+                                n(*r),
+                                n(*r),
+                                if sw.abs() > 180.0 { 1 } else { 0 },
+                                if sw > 0.0 { 1 } else { 0 },
+                                n(c.x + r * ec),
+                                n(c.y + r * es)
+                            );
+                        }
+                    }
+                }
+            }
+            if *closed {
+                d.push_str(" Z");
+            }
+            format!(r#"<path d="{d}""#)
+        }
         Geom::Line { a, b } => format!(
             r#"<line x1="{}" y1="{}" x2="{}" y2="{}""#,
             n(a.x),

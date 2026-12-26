@@ -266,7 +266,18 @@ impl Style {
 }
 
 /// 図形の種類（MVP で描けるもの）。
-pub const ENTITY_KINDS: &[&str] = &["line", "polyline", "rect", "circle", "arc"];
+pub const ENTITY_KINDS: &[&str] = &["line", "polyline", "rect", "circle", "arc", "ellipse", "polygon"];
+
+/// よく使う形（id, 表示名）。どれも一般の図形（円弧・正多角形）の設定で表す。
+pub const SHAPE_PRESETS: &[(&str, &str)] = &[
+    ("semicircle", "半円（円弧 + chord）"),
+    ("pie", "扇形（円弧 + pie）"),
+    ("triangle", "正三角形（正多角形）"),
+    ("star", "星（正多角形 + inner）"),
+];
+
+/// 円弧の閉じ方（`close`）。
+pub const ARC_CLOSE_KINDS: &[&str] = &["open", "chord", "pie"];
 
 /// 図形。種類ごとに使う寸法の項目が決まる（[`Entity::field_keys`]）。
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -301,6 +312,31 @@ pub struct Entity {
     pub start: Option<Num>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<Num>,
+    /// 楕円の横・縦の半径。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ry: Option<Num>,
+    /// 正多角形・星の頂点の数（3 以上）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sides: Option<Num>,
+    /// 正多角形・星の向き（度。最初の頂点の角度。既定 -90 = 真上）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Num>,
+    /// 星の内側の半径（あると星になる）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inner: Option<Num>,
+    /// 角丸の半径（折れ線・多角形）。矩形の `r` と同じ考え方。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<Num>,
+    /// トリム: 線の長さの割合 0〜1 で、描く範囲の始まりと終わり（直線・開いた折れ線・円弧）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_start: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_end: Option<Num>,
+    /// 円弧の閉じ方: `open`（既定）・`chord`（弓形、180° で半円）・`pie`（扇形）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub points: Option<Vec<[Num; 2]>>,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -337,13 +373,21 @@ impl Entity {
                 ("start", None),
                 ("end", None),
             ],
+            "ellipse" => &[("cx", None), ("cy", None), ("rx", None), ("ry", None)],
+            "polygon" => &[
+                ("cx", None),
+                ("cy", None),
+                ("r", None),
+                ("sides", None),
+                ("rotation", Some(-90.0)),
+            ],
             _ => &[],
         }
     }
 
     /// 編集できる寸法の項目名（polyline は `points.0.x` の形）。
     pub fn field_keys(&self) -> Vec<String> {
-        if self.kind == "polyline" {
+        let mut v: Vec<String> = if self.kind == "polyline" {
             let n = self.points.as_ref().map_or(0, Vec::len);
             let mut v = Vec::with_capacity(n * 2);
             for i in 0..n {
@@ -356,6 +400,27 @@ impl Entity {
                 .iter()
                 .map(|(k, _)| k.to_string())
                 .collect()
+        };
+        // 追加の寸法は、書かれているものだけ
+        for (k, _, _) in Self::optional_schema(&self.kind) {
+            if self.field(k).is_some() {
+                v.push(k.to_string());
+            }
+        }
+        v
+    }
+
+    /// 種類ごとの追加の寸法（項目, 既定値, 説明）。書いたときだけ効く。
+    pub fn optional_schema(kind: &str) -> &'static [(&'static str, f64, &'static str)] {
+        match kind {
+            "line" | "arc" => &[("trim_start", 0.0, "トリムの始まり（0〜1）"), ("trim_end", 1.0, "トリムの終わり（0〜1）")],
+            "polyline" => &[
+                ("round", 0.0, "角丸の半径"),
+                ("trim_start", 0.0, "トリムの始まり（0〜1、開いた折れ線）"),
+                ("trim_end", 1.0, "トリムの終わり（0〜1、開いた折れ線）"),
+            ],
+            "polygon" => &[("inner", 0.0, "星の内側の半径"), ("round", 0.0, "角丸の半径")],
+            _ => &[],
         }
     }
 
@@ -384,8 +449,31 @@ impl Entity {
             "y2" => self.y2.as_ref(),
             "start" => self.start.as_ref(),
             "end" => self.end.as_ref(),
+            "rx" => self.rx.as_ref(),
+            "ry" => self.ry.as_ref(),
+            "sides" => self.sides.as_ref(),
+            "rotation" => self.rotation.as_ref(),
+            "inner" => self.inner.as_ref(),
+            "round" => self.round.as_ref(),
+            "trim_start" => self.trim_start.as_ref(),
+            "trim_end" => self.trim_end.as_ref(),
             _ => None,
         }
+    }
+
+    /// 追加の寸法（[`Entity::optional_schema`]）を消して既定に戻す。
+    pub fn clear_optional(&mut self, key: &str) {
+        if !Self::optional_schema(&self.kind).iter().any(|(k, _, _)| *k == key) {
+            return;
+        }
+        let slot = match key {
+            "inner" => &mut self.inner,
+            "round" => &mut self.round,
+            "trim_start" => &mut self.trim_start,
+            "trim_end" => &mut self.trim_end,
+            _ => return,
+        };
+        *slot = None;
     }
 
     /// 項目へ値を書く。書けた（その項目がある）なら true。
@@ -421,10 +509,50 @@ impl Entity {
             "y2" => &mut self.y2,
             "start" => &mut self.start,
             "end" => &mut self.end,
+            "rx" => &mut self.rx,
+            "ry" => &mut self.ry,
+            "sides" => &mut self.sides,
+            "rotation" => &mut self.rotation,
+            "inner" => &mut self.inner,
+            "round" => &mut self.round,
+            "trim_start" => &mut self.trim_start,
+            "trim_end" => &mut self.trim_end,
             _ => return false,
         };
         *slot = Some(value);
         true
+    }
+
+    /// よく使う形を、一般の図形の設定で作る（「図形を追加」用）。種類は [`SHAPE_PRESETS`]。
+    pub fn new_preset(preset: &str, id: String) -> Option<Entity> {
+        let mut e = match preset {
+            "semicircle" | "pie" => {
+                let mut e = Entity::new_default("arc", id);
+                if preset == "pie" {
+                    e.start = Some(Num::Lit(-90.0));
+                    e.end = Some(Num::Lit(0.0));
+                }
+                e.close = Some(if preset == "pie" { "pie" } else { "chord" }.into());
+                e
+            }
+            "triangle" => {
+                let mut e = Entity::new_default("polygon", id);
+                e.sides = Some(Num::Lit(3.0));
+                e
+            }
+            "star" => {
+                let mut e = Entity::new_default("polygon", id);
+                e.sides = Some(Num::Lit(5.0));
+                e.inner = Some(Num::Lit(4.0));
+                e
+            }
+            _ => return None,
+        };
+        if matches!(preset, "semicircle" | "pie" | "triangle" | "star") {
+            e.style.fill = Some("currentColor".into());
+            e.style.stroke = Some("none".into());
+        }
+        Some(e)
     }
 
     /// 既定の寸法で新しい図形を作る（「図形を追加」用）。
@@ -459,6 +587,18 @@ impl Entity {
                 e.r = Some(Num::Lit(6.0));
                 e.start = Some(Num::Lit(180.0));
                 e.end = Some(Num::Lit(360.0));
+            }
+            "ellipse" => {
+                e.cx = Some(Num::Lit(12.0));
+                e.cy = Some(Num::Lit(12.0));
+                e.rx = Some(Num::Lit(8.0));
+                e.ry = Some(Num::Lit(5.0));
+            }
+            "polygon" => {
+                e.cx = Some(Num::Lit(12.0));
+                e.cy = Some(Num::Lit(12.0));
+                e.r = Some(Num::Lit(8.0));
+                e.sides = Some(Num::Lit(6.0));
             }
             "polyline" => {
                 e.points = Some(vec![
@@ -789,12 +929,54 @@ impl Recipe {
         Some(count)
     }
 
+    /// パラメータの名前を変え、式の `$old` もすべて書き換える（`$old2` などは別の名前として残す）。
+    /// 書き換えた参照の数を返す。名前が不正・使用中なら None。
+    pub fn rename_param(&mut self, old: &str, new: &str) -> Option<usize> {
+        let valid = !new.is_empty() && new.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if old == new || !valid || self.parameters.get(new).is_some() {
+            return None;
+        }
+        self.parameters.get_mut(old)?.name = new.to_string();
+        let mut count = 0;
+        self.for_each_expr_mut(|s| {
+            let (out, n) = replace_param_ref(s, old, new);
+            if n > 0 {
+                *s = out;
+                count += n;
+            }
+        });
+        Some(count)
+    }
+
     /// 図形 id を参照している箇所の数（式・拘束・モディファイア）。
     pub fn reference_count(&self, id: &str) -> usize {
         let mut probe = self.clone();
         let tmp = "__vmon_probe__";
         probe.entity_index(id).map_or(0, |_| probe.rename_entity(id, tmp).unwrap_or(0))
     }
+}
+
+/// 式の中の `$old` を `$new` に置き換える（後ろに名前の文字が続くものは別の名前なので残す）。
+pub fn replace_param_ref(s: &str, old: &str, new: &str) -> (String, usize) {
+    let pat = format!("${old}");
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    let mut n = 0;
+    while let Some(pos) = rest.find(&pat) {
+        let after = &rest[pos + pat.len()..];
+        let continues = after.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        out.push_str(&rest[..pos]);
+        if continues {
+            out.push_str(&pat);
+        } else {
+            out.push('$');
+            out.push_str(new);
+            n += 1;
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    (out, n)
 }
 
 #[cfg(test)]

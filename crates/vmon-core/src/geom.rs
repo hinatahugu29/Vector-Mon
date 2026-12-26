@@ -103,6 +103,26 @@ pub enum Geom {
     Circle { c: P, r: f64 },
     /// 角度は度。右が 0、y 下向き座標で時計回りが正。`end > start` の向きに描く。
     Arc { c: P, r: f64, start: f64, end: f64 },
+    Ellipse { c: P, rx: f64, ry: f64 },
+    /// 直線と円弧をつないだ一般の輪郭（角丸の折れ線・閉じた円弧・トリムした図形）。
+    /// `base` は元の図形で、代表点・寸法・拘束はそちらで扱う（描くのは `segs`）。
+    Path { start: P, segs: Vec<Seg>, closed: bool, base: Box<Geom> },
+}
+
+/// 輪郭の 1 区間。円弧は中心・半径・開始角と、符号付きの掃引角（度。正が時計回り）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Seg {
+    Line(P),
+    Arc { c: P, r: f64, start: f64, sweep: f64 },
+}
+
+impl Seg {
+    pub fn end(&self) -> P {
+        match self {
+            Seg::Line(q) => *q,
+            Seg::Arc { c, r, start, sweep } => polar(*c, *r, start + sweep),
+        }
+    }
 }
 
 fn polar(c: P, r: f64, deg: f64) -> P {
@@ -138,6 +158,12 @@ impl Geom {
                 ("end".into(), polar(*c, *r, *end)),
                 ("mid".into(), polar(*c, *r, (start + end) / 2.0)),
             ],
+            Geom::Ellipse { c, rx, ry } => vec![
+                ("center".into(), *c),
+                ("right".into(), p(c.x + rx, c.y)),
+                ("bottom".into(), p(c.x, c.y + ry)),
+            ],
+            Geom::Path { base, .. } => base.named_points(),
         }
     }
 
@@ -166,6 +192,14 @@ impl Geom {
                 "d" | "diameter" => Some(2.0 * r),
                 _ => None,
             },
+            (Geom::Ellipse { c, rx, ry }, n) => match n {
+                "left" => Some(c.x - rx),
+                "right" => Some(c.x + rx),
+                "top" => Some(c.y - ry),
+                "bottom" => Some(c.y + ry),
+                _ => None,
+            },
+            (Geom::Path { base, .. }, n) => base.derived_scalar(n),
             _ => None,
         }
     }
@@ -174,6 +208,7 @@ impl Geom {
     pub fn as_circle(&self) -> Option<(P, f64)> {
         match self {
             Geom::Circle { c, r } | Geom::Arc { c, r, .. } => Some((*c, *r)),
+            Geom::Path { base, .. } => base.as_circle(),
             _ => None,
         }
     }
@@ -182,16 +217,20 @@ impl Geom {
     pub fn as_line(&self) -> Option<(P, P)> {
         match self {
             Geom::Line { a, b } => Some((*a, *b)),
+            Geom::Path { base, .. } => base.as_line(),
             _ => None,
         }
     }
 
-    /// 輪郭を折れ線へ近似する（表示・当たり判定用）。`tol` は許容誤差（ワールド単位）。
-    /// 内側を持つ図形か（円・矩形・閉じた折れ線）。
+    /// 内側を持つ図形か（円・楕円・矩形・閉じた折れ線・閉じた輪郭）。
     pub fn is_closed(&self) -> bool {
-        matches!(self, Geom::Circle { .. } | Geom::Rect { .. } | Geom::Polyline { closed: true, .. })
+        matches!(
+            self,
+            Geom::Circle { .. } | Geom::Ellipse { .. } | Geom::Rect { .. } | Geom::Polyline { closed: true, .. } | Geom::Path { closed: true, .. }
+        )
     }
 
+    /// 輪郭を折れ線へ近似する（表示・当たり判定・合成用）。`tol` は許容誤差（ワールド単位）。
     pub fn flatten(&self, tol: f64) -> Vec<(Vec<P>, bool)> {
         match self {
             Geom::Line { a, b } => vec![(vec![*a, *b], false)],
@@ -214,6 +253,27 @@ impl Geom {
                 v.extend(arc_points(p(x + r, y + r), r, 180.0, 270.0, tol));
                 vec![(v, true)]
             }
+            Geom::Ellipse { c, rx, ry } => {
+                let r = rx.abs().max(ry.abs());
+                let n = arc_points(*c, r, 0.0, 360.0, tol).len().max(8);
+                let v = (0..n)
+                    .map(|i| {
+                        let a = std::f64::consts::TAU * i as f64 / n as f64;
+                        p(c.x + rx * a.cos(), c.y + ry * a.sin())
+                    })
+                    .collect();
+                vec![(v, true)]
+            }
+            Geom::Path { start, segs, closed, .. } => {
+                let mut v = vec![*start];
+                for s in segs {
+                    match s {
+                        Seg::Line(q) => v.push(*q),
+                        Seg::Arc { c, r, start, sweep } => v.extend(arc_points(*c, *r, *start, start + sweep, tol).into_iter().skip(1)),
+                    }
+                }
+                vec![(v, *closed)]
+            }
         }
     }
 
@@ -234,7 +294,7 @@ impl Geom {
         match self {
             Geom::Circle { c, r } => q.dist(*c) <= *r,
             Geom::Line { .. } | Geom::Arc { .. } => false,
-            Geom::Polyline { closed: false, .. } => false,
+            Geom::Polyline { closed: false, .. } | Geom::Path { closed: false, .. } => false,
             _ => self
                 .flatten(0.05)
                 .iter()
@@ -251,6 +311,141 @@ pub fn norm_rect(x: f64, y: f64, w: f64, h: f64) -> (f64, f64, f64, f64) {
 
 pub fn clamp_radius(r: f64, w: f64, h: f64) -> f64 {
     r.max(0.0).min(w / 2.0).min(h / 2.0)
+}
+
+/// 角度差を (-180, 180] にそろえる。
+fn wrap180(d: f64) -> f64 {
+    let mut d = d % 360.0;
+    if d > 180.0 {
+        d -= 360.0;
+    }
+    if d <= -180.0 {
+        d += 360.0;
+    }
+    d
+}
+
+/// 折れ線の角を半径 `r` で丸めた輪郭（始点と区間）。辺が短いときは半径を小さくする。
+/// 閉じていなければ両端の点はそのまま。
+pub fn rounded_polyline(pts: &[P], closed: bool, r: f64) -> (P, Vec<Seg>) {
+    let n = pts.len();
+    // 各角の (入りの接点, 円弧) 。丸めない角は None
+    let corner = |i: usize| -> Option<(P, Seg)> {
+        if r <= 1e-9 || n < 3 || (!closed && (i == 0 || i == n - 1)) {
+            return None;
+        }
+        let b = pts[i];
+        let a = pts[(i + n - 1) % n];
+        let c = pts[(i + 1) % n];
+        let (la, lc) = (a.dist(b), c.dist(b));
+        if la < 1e-9 || lc < 1e-9 {
+            return None;
+        }
+        let u = a.sub(b).scale(1.0 / la);
+        let v = c.sub(b).scale(1.0 / lc);
+        let cos = u.dot(v).clamp(-1.0, 1.0);
+        let theta = cos.acos();
+        if theta < 1e-6 || (std::f64::consts::PI - theta) < 1e-6 {
+            return None;
+        }
+        let half = theta / 2.0;
+        // 接点までの距離は辺の半分まで（隣の角と重ならないように）
+        let t = (r / half.tan()).min(la / 2.0).min(lc / 2.0);
+        let rr = t * half.tan();
+        let t1 = b.add(u.scale(t));
+        let t2 = b.add(v.scale(t));
+        let w = u.add(v);
+        let w = w.scale(1.0 / w.len());
+        let center = b.add(w.scale(rr / half.sin()));
+        let a1 = (t1.y - center.y).atan2(t1.x - center.x).to_degrees();
+        let a2 = (t2.y - center.y).atan2(t2.x - center.x).to_degrees();
+        Some((t1, Seg::Arc { c: center, r: rr, start: a1, sweep: wrap180(a2 - a1) }))
+    };
+    let mut segs = Vec::new();
+    if closed {
+        let last = corner(n - 1).map(|(_, s)| s.end()).unwrap_or(pts[n - 1]);
+        for (i, q) in pts.iter().enumerate() {
+            match corner(i) {
+                Some((t1, arc)) => {
+                    segs.push(Seg::Line(t1));
+                    segs.push(arc);
+                }
+                None => segs.push(Seg::Line(*q)),
+            }
+        }
+        (last, segs)
+    } else {
+        for (i, q) in pts.iter().enumerate().skip(1) {
+            match corner(i) {
+                Some((t1, arc)) => {
+                    segs.push(Seg::Line(t1));
+                    segs.push(arc);
+                }
+                None => segs.push(Seg::Line(*q)),
+            }
+        }
+        (pts[0], segs)
+    }
+}
+
+/// 円弧の閉じ方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArcClose {
+    /// 開いたまま（線だけ）。
+    Open,
+    /// 両端を直線で結ぶ（弓形。180° なら半円）。
+    Chord,
+    /// 両端を中心と結ぶ（扇形）。
+    Pie,
+}
+
+/// 閉じた円弧の輪郭。
+pub fn closed_arc(c: P, r: f64, start: f64, end: f64, close: ArcClose) -> (P, Vec<Seg>, bool) {
+    let (s, e) = normalized_sweep(start, end);
+    let mut segs = vec![Seg::Arc { c, r, start: s, sweep: e - s }];
+    if close == ArcClose::Pie {
+        segs.push(Seg::Line(c));
+    }
+    (polar(c, r, s), segs, close != ArcClose::Open)
+}
+
+/// 正多角形・星の頂点。`rotation` は最初の頂点の角度（度。-90 で真上）。
+/// `inner` が Some なら星（外側 `r` と内側 `inner` を交互に、頂点は 2 × sides）。
+pub fn polygon_points(c: P, r: f64, sides: usize, rotation: f64, inner: Option<f64>) -> Vec<P> {
+    match inner {
+        None => (0..sides).map(|i| polar(c, r, rotation + 360.0 * i as f64 / sides as f64)).collect(),
+        Some(ri) => (0..sides * 2)
+            .map(|i| polar(c, if i % 2 == 0 { r } else { ri }, rotation + 180.0 * i as f64 / sides as f64))
+            .collect(),
+    }
+}
+
+/// 開いた折れ線を、長さの割合 `from`〜`to`（0〜1）の部分だけにする。
+pub fn trim_polyline(pts: &[P], from: f64, to: f64) -> Vec<P> {
+    let lens: Vec<f64> = pts.windows(2).map(|w| w[0].dist(w[1])).collect();
+    let total: f64 = lens.iter().sum();
+    if total <= 1e-12 || pts.len() < 2 {
+        return pts.to_vec();
+    }
+    let (d0, d1) = (from.clamp(0.0, 1.0) * total, to.clamp(0.0, 1.0) * total);
+    let at = |d: f64| -> (usize, P) {
+        let mut acc = 0.0;
+        for (i, l) in lens.iter().enumerate() {
+            if d <= acc + l || i == lens.len() - 1 {
+                let t = if *l > 0.0 { ((d - acc) / l).clamp(0.0, 1.0) } else { 0.0 };
+                return (i, pts[i].add(pts[i + 1].sub(pts[i]).scale(t)));
+            }
+            acc += l;
+        }
+        (0, pts[0])
+    };
+    let (i0, p0) = at(d0);
+    let (i1, p1) = at(d1);
+    let mut out = vec![p0];
+    out.extend(pts[i0 + 1..=i1].iter().copied());
+    out.push(p1);
+    out.dedup_by(|a, b| a.dist(*b) < 1e-12);
+    out
 }
 
 /// 円弧の向きを `start <= end`、幅 360 以下にそろえる。
