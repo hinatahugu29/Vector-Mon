@@ -3,7 +3,7 @@
 use eframe::egui::{
     self, Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
-use vmon_core::edit::{DragResult, Handle, drag_handle, handles, hit_test, move_entity};
+use vmon_core::edit::{DragResult, Handle, drag_handle, drag_params, handles, hit_test, move_entity};
 use vmon_core::geom::{Affine, P, p};
 use vmon_core::render::{RenderOptions, render_view};
 use vmon_core::{Evaluation, Recipe};
@@ -279,6 +279,11 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         let mut tip = format!("{}.{}", app.recipe.entities[h.entity].id, h.name);
         if !h.locked.is_empty() {
             tip.push_str(&format!("  式で固定: {}", h.locked.join(", ")));
+            let deps = vmon_core::edit::param_dependencies(&app.recipe, h.entity, &h.keys);
+            if !deps.is_empty() {
+                let names: Vec<String> = deps.iter().map(|d| format!("${d}")).collect();
+                tip.push_str(&format!("\nShift+ドラッグで {} を調整", names.join(", ")));
+            }
         }
         painter.text(
             view.to_screen(h.pos) + vec2(10.0, -10.0),
@@ -326,8 +331,24 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     }
 
     if primary_down {
+        let shift = ui.input(|i| i.modifiers.shift);
         if let (Some(drag), Some(pos)) = (app.canvas.drag.as_mut(), ui.input(|i| i.pointer.interact_pos())) {
             let world = view.to_world(pos);
+            let mut param_msg: Option<(bool, String)> = None;
+            // Shift: 代表点の式が依存しているパラメータを動かす（式は残す）
+            let mut by_params = |r: &mut Recipe, start: &Recipe, entity: usize, name: &str, to: P, last: &mut DragResult| {
+                *last = DragResult::default();
+                match drag_params(r, start, entity, name, to) {
+                    Ok(ch) => {
+                        let s: Vec<String> = ch
+                            .iter()
+                            .map(|(n, v)| format!("${n}={}", vmon_core::recipe::fmt_num(*v)))
+                            .collect();
+                        param_msg = Some((true, if s.is_empty() { "パラメータ調整: 変化なし".into() } else { format!("パラメータ調整: {}", s.join(", ")) }));
+                    }
+                    Err(m) => param_msg = Some((false, m)),
+                }
+            };
             let new_recipe = match drag {
                 Drag::Handle { handle, start, start_ev, press, moved, last } => {
                     *moved |= press.distance(pos) > 2.0;
@@ -335,7 +356,11 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                         None
                     } else {
                         let mut r = start.clone();
-                        *last = drag_handle(&mut r, start_ev, handle, world, snap);
+                        if shift {
+                            by_params(&mut r, start, handle.entity, &handle.name, world, last);
+                        } else {
+                            *last = drag_handle(&mut r, start_ev, handle, world, snap);
+                        }
                         Some(r)
                     }
                 }
@@ -346,13 +371,23 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                     } else {
                         let mut r = start.clone();
                         let d = p(world.x - start_world.x, world.y - start_world.y);
-                        *last = move_entity(&mut r, start_ev, *entity, d, snap);
+                        if shift {
+                            if let Some(h0) = handles(start, start_ev, *entity).into_iter().next() {
+                                let to = p(h0.pos.x + d.x, h0.pos.y + d.y);
+                                by_params(&mut r, start, *entity, &h0.name, to, last);
+                            }
+                        } else {
+                            *last = move_entity(&mut r, start_ev, *entity, d, snap);
+                        }
                         Some(r)
                     }
                 }
             };
             if let Some(r) = new_recipe {
                 app.edit(Some("canvas-drag"), |cur| *cur = r);
+            }
+            if let Some((ok, m)) = param_msg {
+                app.set_status(ok, m);
             }
         }
     } else if let Some(drag) = app.canvas.drag.take() {

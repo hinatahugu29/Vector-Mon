@@ -666,7 +666,7 @@ impl eframe::App for VectorMonApp {
                         ui.colored_label(if *ok { COLOR_OK } else { COLOR_BAD }, msg);
                     }
                 } else {
-                    ui.label("ホイール: ズーム / 中ボタン・Space+ドラッグ: パン / Alt: スナップなし / 橙の点は式で決まる軸（動かない）");
+                    ui.label("ホイール: ズーム / 中ボタン・Space+ドラッグ: パン / Alt: スナップなし / 橙の点は式で決まる軸（動かない） / Shift+ドラッグ: 式のパラメータを調整");
                 }
             });
         });

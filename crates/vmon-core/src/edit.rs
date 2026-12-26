@@ -281,3 +281,199 @@ pub fn hit_test(ev: &Evaluation, q: P, tol: f64, include_construction: bool) -> 
     }
     best.map(|(i, _)| i)
 }
+
+/// 項目の式が（他の図形・パラメータを通して間接的にも）依存している、数値のパラメータを集める。
+pub fn param_dependencies(recipe: &Recipe, entity: usize, keys: &[String]) -> Vec<String> {
+    use crate::expr::{collect_refs, parse};
+    use std::collections::HashSet;
+
+    fn visit_expr(
+        recipe: &Recipe,
+        s: &str,
+        out: &mut Vec<String>,
+        seen_vars: &mut HashSet<String>,
+        seen_ids: &mut HashSet<String>,
+    ) {
+        let Ok(ast) = parse(s) else { return };
+        let (mut vars, mut ids) = (Vec::new(), Vec::new());
+        collect_refs(&ast, &mut vars, &mut ids);
+        for v in vars {
+            if !seen_vars.insert(v.clone()) {
+                continue;
+            }
+            let num = match recipe.parameters.get(&v) {
+                Some(p) => Some(&p.value),
+                None => match v.as_str() {
+                    "width" | "cx" => Some(&recipe.canvas.width),
+                    "height" | "cy" => Some(&recipe.canvas.height),
+                    "pad" => Some(&recipe.canvas.padding),
+                    _ => None,
+                },
+            };
+            match num {
+                Some(Num::Lit(_)) if recipe.parameters.get(&v).is_some() => out.push(v),
+                Some(Num::Expr(e)) => visit_expr(recipe, &e.clone(), out, seen_vars, seen_ids),
+                _ => {}
+            }
+        }
+        for id in ids {
+            if !seen_ids.insert(id.clone()) {
+                continue;
+            }
+            if let Some(i) = recipe.entity_index(&id) {
+                let e = &recipe.entities[i];
+                for k in e.field_keys() {
+                    if let Some(Num::Expr(s)) = e.field(&k) {
+                        visit_expr(recipe, s, out, seen_vars, seen_ids);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let (mut sv, mut si) = (HashSet::new(), HashSet::new());
+    let e = &recipe.entities[entity];
+    for k in keys {
+        if let Some(Num::Expr(s)) = e.field(k) {
+            visit_expr(recipe, s, &mut out, &mut sv, &mut si);
+        }
+    }
+    out
+}
+
+/// パラメータ調整ドラッグ（Shift+ドラッグ）。代表点 `handle_name` が `to` に近づくように、
+/// その点の式が依存しているパラメータを動かす。式はそのまま残り、設計意図（関係）は壊れない。
+/// 変えたパラメータと値を返す。`start` はドラッグ開始時のレシピ。
+pub fn drag_params(
+    recipe: &mut Recipe,
+    start: &Recipe,
+    entity: usize,
+    handle_name: &str,
+    to: P,
+) -> Result<Vec<(String, f64)>, String> {
+    let start_ev = crate::evaluate(start);
+    let Some(h0) = handles(start, &start_ev, entity)
+        .into_iter()
+        .find(|h| h.name == handle_name)
+    else {
+        return Err("代表点が見つかりません".into());
+    };
+    let names = param_dependencies(start, entity, &h0.keys);
+    if names.is_empty() {
+        return Err("この点の式は数値のパラメータに依存していません（Shift なしでドラッグしてください）".into());
+    }
+    let x0: Vec<f64> = names
+        .iter()
+        .map(|n| match start.parameters.get(n).map(|p| &p.value) {
+            Some(Num::Lit(v)) => *v,
+            _ => 0.0,
+        })
+        .collect();
+    let bounds: Vec<(f64, f64, Option<f64>)> = names
+        .iter()
+        .map(|n| {
+            let p = start.parameters.get(n).unwrap();
+            (p.min.unwrap_or(f64::NEG_INFINITY), p.max.unwrap_or(f64::INFINITY), p.step)
+        })
+        .collect();
+    let pos_of = |x: &[f64]| -> Option<P> {
+        let mut r = start.clone();
+        for (n, v) in names.iter().zip(x) {
+            r.parameters.get_mut(n)?.value = Num::Lit(*v);
+        }
+        let ev = crate::evaluate(&r);
+        handles(&r, &ev, entity)
+            .into_iter()
+            .find(|h| h.name == handle_name)
+            .map(|h| h.pos)
+    };
+    // 元の値からの変化を小さく保つ重み（自由度が余るとき、なるべく少なく動かす）
+    let w = 0.05;
+    let n = names.len();
+    let mut x = x0.clone();
+    let residual = |x: &[f64], q: P| -> Vec<f64> {
+        let mut r = vec![q.x - to.x, q.y - to.y];
+        r.extend(x.iter().zip(&x0).map(|(a, b)| w * (a - b)));
+        r
+    };
+    let Some(mut q) = pos_of(&x) else {
+        return Err("評価できません".into());
+    };
+    let mut r = residual(&x, q);
+    let cost = |r: &[f64]| r.iter().map(|v| v * v).sum::<f64>();
+    let mut lambda = 1e-3;
+    for _ in 0..30 {
+        let h = 1e-5;
+        let m = r.len();
+        let mut jac = vec![vec![0.0; n]; m];
+        for j in 0..n {
+            let mut xp = x.clone();
+            xp[j] += h;
+            let Some(qp) = pos_of(&xp) else { continue };
+            let rp = residual(&xp, qp);
+            for i in 0..m {
+                jac[i][j] = (rp[i] - r[i]) / h;
+            }
+        }
+        let mut a = vec![vec![0.0; n]; n];
+        let mut g = vec![0.0; n];
+        for i in 0..m {
+            for j in 0..n {
+                g[j] -= jac[i][j] * r[i];
+                for k in 0..n {
+                    a[j][k] += jac[i][j] * jac[i][k];
+                }
+            }
+        }
+        let mut improved = false;
+        for _ in 0..8 {
+            let mut al = a.clone();
+            for (j, row) in al.iter_mut().enumerate() {
+                row[j] += lambda;
+            }
+            let Some(d) = crate::solve::solve_linear(al, g.clone()) else {
+                lambda *= 10.0;
+                continue;
+            };
+            let xn: Vec<f64> = x
+                .iter()
+                .zip(&d)
+                .zip(&bounds)
+                .map(|((v, dv), (lo, hi, _))| (v + dv).clamp(*lo, *hi))
+                .collect();
+            if let Some(qn) = pos_of(&xn) {
+                let rn = residual(&xn, qn);
+                if cost(&rn) < cost(&r) {
+                    x = xn;
+                    q = qn;
+                    r = rn;
+                    lambda = (lambda / 3.0).max(1e-9);
+                    improved = true;
+                    break;
+                }
+            }
+            lambda *= 4.0;
+        }
+        if !improved {
+            break;
+        }
+    }
+    let _ = q;
+    let mut changed = Vec::new();
+    for ((name, v), (lo, hi, step)) in names.iter().zip(&x).zip(&bounds) {
+        let v = match step {
+            Some(s) if *s > 0.0 => (v / s).round() * s,
+            _ => *v,
+        }
+        .clamp(*lo, *hi);
+        let v = crate::recipe::round4(v);
+        if let Some(p) = recipe.parameters.get_mut(name) {
+            if p.value != Num::Lit(v) {
+                changed.push((name.clone(), v));
+            }
+            p.value = Num::Lit(v);
+        }
+    }
+    Ok(changed)
+}

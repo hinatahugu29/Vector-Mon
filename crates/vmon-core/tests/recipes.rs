@@ -314,3 +314,27 @@ fn rename_updates_all_references() {
     assert_eq!(g.modifiers[0].entities, ["cog"]);
     assert_clean(&g);
 }
+
+#[test]
+fn shift_drag_adjusts_parameters_and_keeps_relations() {
+    use vmon_core::edit::{drag_params, param_dependencies};
+    let start = sample(0); // フォルダ
+    // タブの右上の点は radius / tab_w / tab_h / padding に依存する
+    let deps = param_dependencies(&start, 2, &["points.2.x".into(), "points.2.y".into()]);
+    for d in ["padding", "radius", "tab_w", "tab_h"] {
+        assert!(deps.contains(&d.to_string()), "{deps:?}");
+    }
+    // 本体の右下（w, h）を外側へ引くと padding が小さくなる
+    let mut r = start.clone();
+    let changed = drag_params(&mut r, &start, 0, "br", p(23.0, 22.0)).unwrap();
+    assert!(changed.iter().any(|(n, _)| n == "padding"), "{changed:?}");
+    let pad = r.parameters.get("padding").unwrap().value.clone();
+    assert!(matches!(pad, Num::Lit(v) if v < 2.0), "{pad:?}");
+    // 式は残り、拘束は満たしたまま
+    assert!(r.entities[0].w.as_ref().unwrap().is_expr());
+    assert_clean(&r);
+    // 依存のない点はエラー
+    let mut m = sample(1);
+    let base = m.clone();
+    assert!(drag_params(&mut m, &base, 0, "p1", p(1.0, 1.0)).is_err());
+}
