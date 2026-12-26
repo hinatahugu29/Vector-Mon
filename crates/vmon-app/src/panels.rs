@@ -200,6 +200,7 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
     }
     let mut remove_c = None;
     let mut toggle_c = None;
+    let mut hl = Vec::new();
     for st in &app.ev.constraints {
         let c = &app.recipe.constraints[st.index];
         let (mark, col, detail) = match &st.state {
@@ -214,7 +215,7 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
         if let Some(v) = &c.value {
             desc.push_str(&format!(" = {}", v.to_text()));
         }
-        ui.horizontal(|ui| {
+        let row = ui.horizontal(|ui| {
             ui.colored_label(col, mark);
             let resp = ui.label(RichText::new(desc).monospace().small());
             let mut hover = c.note.clone().unwrap_or_default();
@@ -234,6 +235,14 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
                 }
             });
         });
+        if row.response.contains_pointer() {
+            for r in [c.a.as_deref(), c.b.as_deref()].into_iter().flatten() {
+                let (id, pt) = r.split_once('.').map_or((r, None), |(i, p)| (i, Some(p.to_string())));
+                if let Some(i) = app.recipe.entity_index(id) {
+                    hl.push((i, pt));
+                }
+            }
+        }
         if let Some(note) = &c.note {
             ui.label(RichText::new(format!("    {note}")).color(COLOR_DIM).small());
         }
@@ -241,6 +250,7 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
             ui.label(RichText::new(format!("    {detail}")).color(col).small());
         }
     }
+    app.highlight.extend(hl);
     if let Some(i) = remove_c {
         app.edit(None, |r| {
             r.constraints.remove(i);

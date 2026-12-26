@@ -73,6 +73,8 @@ pub struct VectorMonApp {
     pub path: Option<PathBuf>,
     pub dirty: bool,
     pub selected: Option<usize>,
+    /// 拘束一覧で指している拘束が参照する図形と点（毎フレーム作り直す）。
+    pub highlight: Vec<(usize, Option<String>)>,
     pub canvas: CanvasState,
     pub settings: Settings,
     pub json: JsonWindow,
@@ -101,6 +103,7 @@ impl VectorMonApp {
             path: None,
             dirty: false,
             selected: None,
+            highlight: Vec::new(),
             canvas: CanvasState::default(),
             settings,
             json: JsonWindow::default(),
@@ -694,6 +697,7 @@ fn file_stem(r: &Recipe) -> String {
 impl eframe::App for VectorMonApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.highlight.clear();
         if ctx.input(|i| i.viewport().close_requested()) {
             self.autosave_due = Some(Instant::now());
             self.flush_autosave(true);

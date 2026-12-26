@@ -5,4 +5,5 @@ pub const SAMPLES: &[(&str, &str)] = &[
     ("フォルダ", include_str!("../../../examples/recipes/folder.json")),
     ("虫眼鏡", include_str!("../../../examples/recipes/magnifier.json")),
     ("歯車（回転配列）", include_str!("../../../examples/recipes/gear.json")),
+    ("家（左右ミラー）", include_str!("../../../examples/recipes/house.json")),
 ];

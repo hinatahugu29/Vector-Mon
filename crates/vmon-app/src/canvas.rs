@@ -277,6 +277,26 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         }
     }
 
+    // 拘束一覧で指している拘束の参照（図形を黄色、点を丸で）
+    let hl_col = Color32::from_rgb(250, 204, 21);
+    for (ent, pt) in &app.highlight {
+        for item in app.ev.scene.iter().filter(|s| s.entity == *ent && !s.copy) {
+            for (pts, closed) in item.geom.flatten(tol) {
+                let mut sp: Vec<Pos2> = pts.iter().map(|q| view.to_screen(item.transform.apply(*q))).collect();
+                if closed && let Some(f) = sp.first().copied() {
+                    sp.push(f);
+                }
+                painter.add(Shape::line(sp, Stroke::new(2.5, hl_col)));
+            }
+        }
+        if let Some(name) = pt
+            && let Some(Ok(ee)) = app.ev.entities.get(*ent)
+            && let Some(q) = ee.geom.point(name)
+        {
+            painter.circle_stroke(view.to_screen(q), 6.0, Stroke::new(2.0, hl_col));
+        }
+    }
+
     // 代表点
     let hs = selected.map(|s| handles(&app.recipe, &app.ev, s)).unwrap_or_default();
     let hover = ui.input(|i| i.pointer.hover_pos()).filter(|h| rect.contains(*h));

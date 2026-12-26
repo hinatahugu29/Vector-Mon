@@ -42,7 +42,7 @@ fn set_param(r: &mut Recipe, name: &str, v: f64) {
 
 #[test]
 fn samples_load_and_satisfy_constraints() {
-    assert_eq!(SAMPLES.len(), 3);
+    assert_eq!(SAMPLES.len(), 4);
     for i in 0..SAMPLES.len() {
         assert_clean(&sample(i));
     }
@@ -355,4 +355,16 @@ fn create_and_duplicate() {
     let mut g = sample(2);
     let j = duplicate_entity(&mut g, 2, 1.0);
     assert!(g.entities[j].x.as_ref().unwrap().is_expr());
+}
+
+#[test]
+fn house_mirror_follows_parameters() {
+    let mut r = vmon_core::samples::SAMPLES.iter().find(|s| s.0.starts_with("家")).map(|s| Recipe::from_json_str(s.1).unwrap()).unwrap();
+    let ev = evaluate(&r);
+    assert_eq!(ev.scene.iter().filter(|s| s.copy).count(), 2, "屋根と壁のミラー");
+    assert_clean(&r);
+    for v in [0.0, 4.0, 6.0] {
+        r.parameters.get_mut("inset").unwrap().value = Num::Lit(v);
+        assert_clean(&r);
+    }
 }
