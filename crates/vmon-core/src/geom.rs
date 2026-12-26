@@ -663,6 +663,26 @@ pub fn lock_axis(from: P, to: P) -> (P, bool) {
     }
 }
 
+/// 角度の固定: `from` から `to` への動きを、0° / 45° / 90° / 135° のうちいちばん近い向きの線に乗せる
+/// （その線への正射影。縦横なら `lock_axis` と同じ）。2 つ目はその向きの単位ベクトル。
+/// 斜めのときは、`step` があれば縦横のずれをその刻みに丸める（グリッドに乗せる）。
+pub fn lock_angle(from: P, to: P, step: Option<f64>) -> (P, P) {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let d = p(to.x - from.x, to.y - from.y);
+    let dirs = [p(1.0, 0.0), p(h, h), p(0.0, 1.0), p(-h, h)];
+    let dir = dirs
+        .into_iter()
+        .max_by(|a, b| (a.x * d.x + a.y * d.y).abs().total_cmp(&(b.x * d.x + b.y * d.y).abs()))
+        .unwrap_or(dirs[0]);
+    let t = dir.x * d.x + dir.y * d.y;
+    let mut off = p(dir.x * t, dir.y * t);
+    if dir.x != 0.0 && dir.y != 0.0 && let Some(s) = step.filter(|s| *s > 0.0) {
+        let k = (off.x.abs() / s).round() * s;
+        off = p(k * off.x.signum(), k * off.y.signum());
+    }
+    (p(from.x + off.x, from.y + off.y), dir)
+}
+
 /// `a` を角にした正方形の向かいの角（`b` の向きのまま、長い方の辺にそろえる）。
 pub fn square_corner(a: P, b: P) -> P {
     let s = (b.x - a.x).abs().max((b.y - a.y).abs());

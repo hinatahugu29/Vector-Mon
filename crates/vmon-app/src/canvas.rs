@@ -5,7 +5,7 @@ use eframe::egui::{
 };
 use vmon_core::edit::{DragResult, Handle, SnapTarget, drag_handle, drag_params, entity_from_drag, handles, hit_test, move_entity, nearest_target, snap, snap_targets};
 use vmon_core::geom::Geom;
-use vmon_core::geom::{Affine, P, lock_axis, p, square_corner};
+use vmon_core::geom::{Affine, P, lock_angle, p, square_corner};
 use vmon_core::render::{RenderOptions, render_view};
 use vmon_core::recipe::{Entity, Num};
 use vmon_core::{Evaluation, Recipe};
@@ -379,7 +379,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             }
         }
         if h.locked.len() < h.keys.len() && h.keys.len() == 2 {
-            tip.push_str("\nCtrl+ドラッグで縦か横だけに動かす");
+            tip.push_str("\nCtrl+ドラッグで縦・横・45° だけに動かす");
         }
         painter.text(
             view.to_screen(h.pos) + vec2(10.0, -10.0),
@@ -412,7 +412,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                 vmon_core::recipe::fmt_num(b.x),
                 vmon_core::recipe::fmt_num(b.y),
                 match *kind {
-                    "line" => "（Ctrl で縦横）",
+                    "line" => "（Ctrl で縦横・45°）",
                     "rect" => "（Ctrl で正方形）",
                     _ => "",
                 }
@@ -429,7 +429,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         let mut pts = app.canvas.clicks.clone();
         if let Some(w) = app.canvas.hover_world {
             let targets = if !alt0 && app.settings.object_snap { snap_targets(&app.recipe, &app.ev, None, app.settings.show_construction) } else { Vec::new() };
-            // Ctrl: 前の点から縦か横に固定
+            // Ctrl: 前の点から縦・横・45° に固定
             let from = if ui.input(|i| i.modifiers.command) { app.canvas.clicks.last().copied() } else { None };
             let (q, hit) = place_point(w, snap0, &targets, SNAP_PX / view.scale as f64, from);
             if let Some(t) = &hit {
@@ -451,7 +451,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         }
         let hint = match app.canvas.tool {
             Tool::Arc3 => ["始点", "通過点", "終点"].get(app.canvas.clicks.len()).copied().unwrap_or(""),
-            _ => "ダブルクリック・Enter で確定 / 最初の点で閉じる / Esc で取り消し / Ctrl で縦横に固定",
+            _ => "ダブルクリック・Enter で確定 / 最初の点で閉じる / Esc で取り消し / Ctrl で縦横・45° に固定",
         };
         if let Some(w) = app.canvas.hover_world {
             painter.text(view.to_screen(w) + vec2(12.0, 12.0), egui::Align2::LEFT_TOP, hint, egui::FontId::proportional(12.0), ACCENT);
@@ -554,9 +554,9 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     if primary_down {
         app.canvas.param_mode |= app.canvas.param_lock || ui.input(|i| i.modifiers.shift);
         let shift = app.canvas.param_mode;
-        // Ctrl: 動きを縦か横の一方に固定する（軸の向きの補助線を出す）
+        // Ctrl: 動きを縦・横・45° の斜めのいちばん近い向きに固定する（その向きの補助線を出す）
         let lock = ui.input(|i| i.modifiers.command);
-        let mut guide: Option<(P, bool)> = None;
+        let mut guide: Option<(P, P)> = None;
         let mut snapped: Option<SnapTarget> = None;
         if let (Some(drag), Some(pos)) = (app.canvas.drag.as_mut(), ui.input(|i| i.pointer.interact_pos())) {
             let world = view.to_world(pos);
@@ -584,21 +584,20 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                         let mut r = start.clone();
                         let world = if lock {
                             let pw = view.to_world(*press);
-                            let (lw, horiz) = lock_axis(pw, world);
-                            guide = Some((handle.pos, horiz));
+                            let (lw, dir) = lock_angle(pw, world, None);
+                            guide = Some((handle.pos, dir));
                             p(handle.pos.x + lw.x - pw.x, handle.pos.y + lw.y - pw.y)
                         } else {
                             world
                         };
-                        // ほかの図形の点へ吸着（軸固定中は、固定していない向きの座標だけそろえる）
+                        // ほかの図形の点へ吸着（固定中は、吸着先を固定した線に下ろした点）
                         let mut step = snap;
                         let mut world = world;
                         if osnap {
                             let targets = snap_targets(start, start_ev, Some(handle.entity), show_c);
                             if let Some(t) = nearest_target(&targets, world, stol) {
                                 world = match guide {
-                                    Some((_, true)) => p(t.pos.x, world.y),
-                                    Some((_, false)) => p(world.x, t.pos.y),
+                                    Some((o, dir)) => onto_line(o, dir, t.pos),
                                     None => t.pos,
                                 };
                                 step = None;
@@ -619,11 +618,11 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                     snapped = hit;
                     if lock {
                         match *kind {
-                            // 直線は縦か横、矩形は正方形
+                            // 直線は縦・横・45°、矩形は正方形
                             "line" => {
-                                let (q, horiz) = lock_axis(*a, *b);
+                                let (q, dir) = lock_angle(*a, *b, if snapped.is_some() { None } else { snap });
                                 *b = q;
-                                guide = Some((*a, horiz));
+                                guide = Some((*a, dir));
                             }
                             "rect" => *b = square_corner(*a, *b),
                             _ => {}
@@ -638,8 +637,8 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                     } else {
                         let mut r = start.clone();
                         let world = if lock {
-                            let (lw, horiz) = lock_axis(*start_world, world);
-                            guide = Some((*start_world, horiz));
+                            let (lw, dir) = lock_angle(*start_world, world, None);
+                            guide = Some((*start_world, dir));
                             lw
                         } else {
                             world
@@ -653,8 +652,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                             let (nd, hit) = vmon_core::edit::snap_offset(&pts, d, &targets, stol);
                             if hit.is_some() {
                                 d = match guide {
-                                    Some((_, true)) => p(nd.x, d.y),
-                                    Some((_, false)) => p(d.x, nd.y),
+                                    Some((_, dir)) => onto_line(p(0.0, 0.0), dir, nd),
                                     None => nd,
                                 };
                                 step = None;
@@ -676,10 +674,12 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             if let Some(r) = new_recipe {
                 app.edit(Some("canvas-drag"), |cur| *cur = r);
             }
-            if let Some((o, horiz)) = guide {
+            if let Some((o, dir)) = guide {
                 let s = view.to_screen(o);
-                let (a, b) = if horiz { (pos2(rect.left(), s.y), pos2(rect.right(), s.y)) } else { (pos2(s.x, rect.top()), pos2(s.x, rect.bottom())) };
-                painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.0, ACCENT), 6.0, 4.0));
+                let len = rect.width() + rect.height();
+                let v = vec2(dir.x as f32, dir.y as f32) * len;
+                let (a, b) = (s - v, s + v);
+                painter.with_clip_rect(rect).extend(Shape::dashed_line(&[a, b], Stroke::new(1.0, ACCENT), 6.0, 4.0));
             }
             if let Some(t) = &snapped {
                 draw_snap(&painter, &view, t);
@@ -749,11 +749,17 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     }
 }
 
+/// `q` を、`o` を通り向き `dir`（単位ベクトル）の線に下ろした点。
+fn onto_line(o: P, dir: P, q: P) -> P {
+    let t = (q.x - o.x) * dir.x + (q.y - o.y) * dir.y;
+    p(o.x + dir.x * t, o.y + dir.y * t)
+}
+
 /// 点への吸着の届く範囲（画面のピクセル）。
 const SNAP_PX: f64 = 8.0;
 
-/// 作図の点: 吸着先が近ければそこ、なければグリッド。`lock_from` があれば、その点から縦か横に固定する
-/// （吸着先の座標は、固定していない向きだけ使われる）。
+/// 作図の点: 吸着先が近ければそこ、なければグリッド。`lock_from` があれば、その点から縦・横・45° に固定する
+/// （吸着先は固定した線に下ろした点になる）。
 fn place_point(world: P, grid: Option<f64>, targets: &[SnapTarget], tol: f64, lock_from: Option<P>) -> (P, Option<SnapTarget>) {
     let hit = nearest_target(targets, world, tol).cloned();
     let mut q = match &hit {
@@ -761,7 +767,7 @@ fn place_point(world: P, grid: Option<f64>, targets: &[SnapTarget], tol: f64, lo
         None => p(snap_v(world.x, grid), snap_v(world.y, grid)),
     };
     if let Some(l) = lock_from {
-        q = lock_axis(l, q).0;
+        q = lock_angle(l, q, if hit.is_some() { None } else { grid }).0;
     }
     (q, hit)
 }
@@ -912,6 +918,32 @@ mod tests {
         drag(&mut app, p(4.0, 4.0), p(14.0, 8.0), true);
         let r = app.recipe.entities.last().unwrap();
         assert_eq!((lit(&r.w), lit(&r.h)), (10.0, 10.0));
+    }
+
+    #[test]
+    fn ctrl_locks_to_45_degrees() {
+        // 直線: 斜めに引くと 45° の線（グリッド 0.5 に乗る）
+        let mut app = app_with("");
+        app.canvas.tool = Tool::Line;
+        drag(&mut app, p(4.0, 4.0), p(12.0, 11.3), true);
+        let l = app.recipe.entities.last().unwrap();
+        let (dx, dy) = (lit(&l.x2) - 4.0, lit(&l.y2) - 4.0);
+        assert!((dx - dy).abs() < 1e-9 && dx > 7.0, "45° の線: {dx} {dy}");
+        assert_eq!((dx * 2.0).fract(), 0.0, "グリッドに乗る: {dx}");
+        // 図形の移動も斜め 45°
+        let mut app = app_with(r#"{ "id": "l", "type": "line", "x1": 4, "y1": 12, "x2": 10, "y2": 12 }"#);
+        app.selected = Some(0);
+        drag(&mut app, p(7.0, 12.0), p(10.2, 8.6), true);
+        let l = &app.recipe.entities[0];
+        let (dx, dy) = (lit(&l.x1) - 4.0, lit(&l.y1) - 12.0);
+        assert!((dx + dy).abs() < 1e-9 && dx > 2.0, "右上へ 45°: {dx} {dy}");
+        // 斜めに固定したまま吸着: 吸着先を 45° の線に下ろした点
+        let mut app = app_with(r#"{ "id": "a", "type": "line", "x1": 4, "y1": 4, "x2": 4, "y2": 4 }, { "id": "b", "type": "line", "x1": 20, "y1": 2, "x2": 15.2, "y2": 15.4 }"#);
+        app.canvas.tool = Tool::Line;
+        drag(&mut app, p(4.0, 4.0), p(15.0, 15.2), true);
+        let l = app.recipe.entities.last().unwrap();
+        assert_eq!((lit(&l.x1), lit(&l.y1)), (4.0, 4.0));
+        assert!((lit(&l.x2) - 15.3).abs() < 1e-9 && (lit(&l.y2) - 15.3).abs() < 1e-9, "{} {}", lit(&l.x2), lit(&l.y2));
     }
 
     #[test]

@@ -328,3 +328,24 @@ fn snap_targets_and_offsets() {
     assert_eq!(hit.map(|t| t.label), Some("a.p2".to_string()));
     assert!(d.dist(p(-8.0, -14.0)) < 1e-9, "{d:?}");
 }
+
+/// 45° 刻みの固定: いちばん近い向き（縦横・斜め）の線に乗せる。斜めはグリッドの刻みに丸める。
+#[test]
+fn angle_lock_snaps_to_45_degrees() {
+    use vmon_core::geom::lock_angle;
+    let o = p(4.0, 4.0);
+    // ほぼ横 → 横
+    let (q, d) = lock_angle(o, p(12.0, 5.0), None);
+    assert!(q.dist(p(12.0, 4.0)) < 1e-9 && d.y == 0.0, "{q:?}");
+    // ほぼ縦（上向き）→ 縦
+    let (q, _) = lock_angle(o, p(4.6, -6.0), None);
+    assert!(q.dist(p(4.0, -6.0)) < 1e-9, "{q:?}");
+    // 右下の斜め: (10, 9.2) → 45° の線上 (9.6, 9.6)、刻み 0.5 なら (9.5, 9.5)
+    let (q, _) = lock_angle(o, p(10.0, 9.2), None);
+    assert!(q.dist(p(9.6, 9.6)) < 1e-9, "{q:?}");
+    let (q, _) = lock_angle(o, p(10.0, 9.2), Some(0.5));
+    assert!(q.dist(p(9.5, 9.5)) < 1e-9, "{q:?}");
+    // 左下の斜め（135°）
+    let (q, _) = lock_angle(o, p(-1.0, 9.0), Some(0.5));
+    assert!(q.dist(p(-1.0, 9.0)) < 1e-9, "{q:?}");
+}
