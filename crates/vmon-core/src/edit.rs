@@ -757,6 +757,16 @@ pub fn entity_from_drag(kind: &str, id: String, a: P, b: P) -> Option<crate::rec
             }
             (e.cx, e.cy, e.r) = (lit(a.x), lit(a.y), lit(r));
         }
+        "polygon" => {
+            // 中心から最初の頂点へドラッグ（向きが rotation、辺の数は既定のまま）
+            let r = a.dist(b);
+            if r < 0.25 {
+                return None;
+            }
+            let deg = (b.y - a.y).atan2(b.x - a.x).to_degrees();
+            (e.cx, e.cy, e.r) = (lit(a.x), lit(a.y), lit(r));
+            e.rotation = lit(deg);
+        }
         "ellipse" => {
             // 中心から角へドラッグ（rx, ry は縦横のずれ）
             let (rx, ry) = ((b.x - a.x).abs(), (b.y - a.y).abs());
@@ -785,6 +795,18 @@ pub fn duplicate_entity(recipe: &mut Recipe, entity: usize, offset: f64) -> usiz
     entity + 1
 }
 
+/// 図形の点（名前付きの点に、正多角形・星の中心を足したもの）。吸着に使う。`geom` はその図形の形（複製なら複製前の形）。
+pub fn entity_points(recipe: &Recipe, ev: &Evaluation, entity: usize, geom: &Geom) -> Vec<(String, P)> {
+    let mut v = geom.named_points();
+    if recipe.entities.get(entity).is_some_and(|e| e.kind == "polygon")
+        && let Some(Ok(ee)) = ev.entities.get(entity)
+        && let (Some(cx), Some(cy)) = (ee.value("cx"), ee.value("cy"))
+    {
+        v.push(("center".into(), p(cx, cy)));
+    }
+    v
+}
+
 /// 吸着先の点（ほかの図形の名前付きの点: 端・角・中心・頂点など）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SnapTarget {
@@ -802,7 +824,7 @@ pub fn snap_targets(recipe: &Recipe, ev: &Evaluation, exclude: Option<usize>, in
             continue;
         }
         let id = recipe.entities.get(item.entity).map(|e| e.id.as_str()).unwrap_or("?");
-        for (name, q) in item.geom.named_points() {
+        for (name, q) in entity_points(recipe, ev, item.entity, &item.geom) {
             let pos = item.transform.apply(q);
             let label = if item.copy { format!("{id}.{name}（複製）") } else { format!("{id}.{name}") };
             // 同じ位置の点は 1 つにする（中心が重なった円など）

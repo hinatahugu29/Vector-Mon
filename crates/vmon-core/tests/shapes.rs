@@ -384,3 +384,17 @@ fn ellipse_handles_drive_parameters() {
     let start = r.clone();
     assert!(drag_params(&mut r, &start, 0, "center", p(10.0, 10.0)).is_err());
 }
+
+#[test]
+fn polygon_center_is_a_snap_target_and_polygons_can_be_drawn() {
+    use vmon_core::edit::{entity_from_drag, snap_targets};
+    let r = recipe(r#"{ "id": "hex", "type": "polygon", "cx": 10, "cy": 11, "r": 4, "sides": 6 }"#);
+    let ev = evaluate(&r);
+    let t = snap_targets(&r, &ev, None, true);
+    assert!(t.iter().any(|t| t.label == "hex.center" && t.pos.dist(p(10.0, 11.0)) < 1e-9));
+    assert_eq!(t.len(), 7, "頂点 6 つと中心");
+    // 中心 (12, 12) から右下 (15, 15) へ: r = 3√2、rotation = 45
+    let e = entity_from_drag("polygon", "g".into(), p(12.0, 12.0), p(15.0, 15.0)).unwrap();
+    assert_eq!(e.rotation, Some(Num::Lit(45.0)));
+    assert!(entity_from_drag("polygon", "g".into(), p(12.0, 12.0), p(12.1, 12.0)).is_none());
+}
