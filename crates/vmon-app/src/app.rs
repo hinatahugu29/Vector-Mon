@@ -82,6 +82,8 @@ pub struct VectorMonApp {
     pub json: JsonWindow,
     /// 貼り付けたレシピの取り込み（違いを見て選ぶ）。
     pub review: Option<Review>,
+    /// SVG の読み込みで飛ばした・近似したもの（空なら窓を出さない）。
+    pub import_notes: Vec<String>,
     pub status: Option<(bool, String, Instant)>,
     pub preview: panels::PreviewCache,
     autosave_due: Option<Instant>,
@@ -123,6 +125,7 @@ impl VectorMonApp {
             settings,
             json: JsonWindow::default(),
             review: None,
+            import_notes: Vec::new(),
             status: None,
             preview: panels::PreviewCache::default(),
             autosave_due: None,
@@ -272,9 +275,41 @@ impl VectorMonApp {
         }
     }
 
+    /// SVG を読んで、保存していない新しいレシピにする（読めなかったものは「SVG の読み込み」の窓に出す）。
+    pub fn import_svg(&mut self, p: PathBuf) {
+        if !self.can_leave_set() {
+            return;
+        }
+        let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| vmon_core::import::from_svg(&t, &name)) {
+            Ok(im) => {
+                self.set = None;
+                let n = im.recipe.entities.len();
+                self.replace_recipe(im.recipe);
+                self.path = None;
+                self.dirty = true;
+                self.canvas.reset_view();
+                let errs = self.ev.error_count();
+                self.set_status(
+                    errs == 0,
+                    format!("{} から図形 {n} 個を読み込みました（未保存。注意 {} 件）", p.display(), im.notes.len()),
+                );
+                self.import_notes = im.notes;
+            }
+            Err(e) => self.set_status(false, format!("{} を読み込めません: {e}", p.display())),
+        }
+    }
+
+    pub fn import_svg_dialog(&mut self) {
+        if let Some(p) = rfd::FileDialog::new().add_filter("SVG", &["svg"]).pick_file() {
+            self.import_svg(p);
+        }
+    }
+
     pub fn open_dialog(&mut self) {
         if let Some(p) = rfd::FileDialog::new()
             .add_filter("レシピ JSON", &["json"])
+            .add_filter("SVG（下書きとして読み込む）", &["svg"])
             .pick_file()
         {
             self.open_path(p);
@@ -282,6 +317,10 @@ impl VectorMonApp {
     }
 
     pub fn open_path(&mut self, p: PathBuf) {
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+            self.import_svg(p);
+            return;
+        }
         if std::fs::read_to_string(&p).is_ok_and(|t| t.contains("\"vector-mon/set\"")) {
             self.open_set(p);
             return;
@@ -622,6 +661,10 @@ impl VectorMonApp {
                     ui.close();
                     self.open_dialog();
                 }
+                if ui.button("SVG を読み込む...").on_hover_text("SVG の図形（線・矩形・円・楕円・折れ線・path）からレシピの下書きを作ります。寸法は数のまま入るので、変数や拘束はあとから付けます").clicked() {
+                    ui.close();
+                    self.import_svg_dialog();
+                }
                 if ui.button("保存  Ctrl+S").clicked() {
                     ui.close();
                     self.save(false);
@@ -919,6 +962,7 @@ impl eframe::App for VectorMonApp {
             .show(ui, |ui| show_canvas(self, ui));
         self.json_window(&ctx);
         self.review_window(&ctx);
+        self.import_notes_window(&ctx);
         self.ai_request_window(&ctx);
     }
 }
@@ -1049,6 +1093,35 @@ impl VectorMonApp {
                 self.review = None;
             }
             None => {}
+        }
+    }
+}
+
+impl VectorMonApp {
+    fn import_notes_window(&mut self, ctx: &egui::Context) {
+        if self.import_notes.is_empty() {
+            return;
+        }
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new("SVG の読み込み")
+            .open(&mut open)
+            .default_width(420.0)
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.label("次のものは読み込まなかったか、形を近似しました。");
+                ui.separator();
+                for n in &self.import_notes {
+                    ui.label(format!("・{n}"));
+                }
+                ui.separator();
+                ui.label(RichText::new("寸法は数のまま入っています。「変数に」や拘束で、あとからレシピらしく直せます。").color(COLOR_DIM).small());
+                if ui.button("閉じる").clicked() {
+                    close = true;
+                }
+            });
+        if !open || close {
+            self.import_notes.clear();
         }
     }
 }

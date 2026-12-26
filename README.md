@@ -87,6 +87,12 @@ cargo run --release -p vmon-cli -- fix-request examples/recipes/plus.json "線�
 画素の境目に乗っているかを調べます。にじむ図形と、ずらす量か線幅の問題かを候補として出します（CLI の `check` にも表示）。
 斜めの線・曲線は対象外です。
 
+## SVG から下書きを作る
+
+「ファイル → SVG を読み込む...」（または「開く」で .svg を選ぶ）で、SVG の線・矩形・円・楕円・折れ線・path からレシピの下書きを作れます。
+寸法は数のまま入るので、「変数に」や拘束をあとから付けてレシピらしく直します。曲線は折れ線で近似し、文字・画像・グラデーションなどは読み込みません（読み込まなかったものは窓に出ます）。
+CLI: `vector-mon-cli import-svg icon.svg --out icon.json`
+
 ## AI と使う
 
 [docs/recipe-guide.md](docs/recipe-guide.md) をチャット AI に渡すと、レシピ JSON を返すようになります

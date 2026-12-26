@@ -25,6 +25,8 @@ Vector-Mon CLI（試作）
       --sprite: 全アイコンの <symbol> を集めた sprite.svg、--sheet: 確認用の一覧ページ preview.html
   vector-mon-cli fix-request <recipe.json | -> [依頼の文]
       エラー・満たしていない拘束・にじむ辺と今のレシピを、チャット AI への修正依頼文として表示する
+  vector-mon-cli import-svg <file.svg | -> [--out <recipe.json>]
+      SVG からレシピの下書きを作る（--out がなければ標準出力へ）。読めなかったものは標準エラーに出す
   vector-mon-cli guide
       チャット AI 向けのレシピ説明書を表示する
 ";
@@ -193,6 +195,30 @@ fn run() -> Result<bool, String> {
             match vmon_core::ai::fix_request(&r, &evaluate(&r), &req) {
                 Some(t) => print!("{t}"),
                 None => println!("問題は見つかりませんでした（依頼の文を付けると依頼文を作ります）"),
+            }
+            Ok(true)
+        }
+        Some("import-svg") => {
+            let arg = args.get(1).ok_or(USAGE)?;
+            let text = if arg == "-" {
+                let mut s = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map_err(|e| e.to_string())?;
+                s
+            } else {
+                std::fs::read_to_string(arg).map_err(|e| format!("{arg} を読めません: {e}"))?
+            };
+            let name = std::path::Path::new(arg).file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| s != "-").unwrap_or_default();
+            let im = vmon_core::import::from_svg(&text, &name)?;
+            for n in &im.notes {
+                eprintln!("注意: {n}");
+            }
+            let json = im.recipe.to_json_pretty();
+            match args.iter().position(|a| a == "--out").and_then(|i| args.get(i + 1)) {
+                Some(out) => {
+                    vmon_core::write_atomic(std::path::Path::new(out), json.as_bytes()).map_err(|e| format!("{out} に書けません: {e}"))?;
+                    eprintln!("図形 {} 個 → {out}", im.recipe.entities.len());
+                }
+                None => print!("{json}"),
             }
             Ok(true)
         }

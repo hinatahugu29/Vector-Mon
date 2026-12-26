@@ -13,6 +13,7 @@ pub mod expr;
 pub mod geom;
 pub mod recipe;
 pub mod relate;
+pub mod import;
 pub mod merge;
 pub mod outline;
 pub mod pixel;
