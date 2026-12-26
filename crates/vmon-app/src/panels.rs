@@ -87,6 +87,8 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
     }
     let mut share: Option<(String, bool)> = None;
     let mut remove: Option<usize> = None;
+    let mut moved: Option<(usize, usize)> = None;
+    let n_params = app.recipe.parameters.0.len();
     let mut rename: Option<(String, String)> = None;
     for i in 0..app.recipe.parameters.0.len() {
         let prm = app.recipe.parameters.0[i].clone();
@@ -96,7 +98,7 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
             ui.label(RichText::new("$").monospace().strong());
             if shared == Some(true) {
                 ui.label(RichText::new(&prm.name).monospace().strong());
-            } else if let Some(s) = text_field(ui, ("param_name", i), &prm.name, 90.0, "")
+            } else if let Some(s) = text_field(ui, ("param_name", i), &prm.name, 84.0, "")
                 && s.trim() != prm.name
             {
                 rename = Some((prm.name.clone(), s.trim().to_string()));
@@ -123,7 +125,13 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
                         }
                     }
                 }
-                let field = NumField::new(ui, ("param", i), &prm.value, 90.0).step(prm.step).range(prm.min, prm.max);
+                if ui.add_enabled(i + 1 < n_params, egui::Button::new("↓").small()).on_hover_text("下へ（並びは表示とレシピの順だけで、計算には影響しません）").clicked() {
+                    moved = Some((i, i + 1));
+                }
+                if ui.add_enabled(i > 0, egui::Button::new("↑").small()).on_hover_text("上へ").clicked() {
+                    moved = Some((i, i - 1));
+                }
+                let field = NumField::new(ui, ("param", i), &prm.value, 64.0).step(prm.step).range(prm.min, prm.max);
                 if let Some(NumEdit { value: n, gesture }) = field.show(ui) {
                     let key = format!("param-num-{i}");
                     app.edit(gesture.then_some(key.as_str()), |r| r.parameters.0[i].value = n);
@@ -157,6 +165,9 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
         app.edit(None, |r| {
             r.parameters.0.remove(i);
         });
+    }
+    if let Some((a, b)) = moved {
+        app.edit(None, |r| r.parameters.0.swap(a, b));
     }
     if let Some((name, to_shared)) = share {
         app.set_param_shared(&name, to_shared);
