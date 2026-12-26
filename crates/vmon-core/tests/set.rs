@@ -55,7 +55,13 @@ fn set_canvas_and_new_params() {
     let r = set.apply(&Recipe::default());
     let ev = evaluate(&r);
     assert_eq!((ev.width, ev.height), (32.0, 32.0));
-    assert_eq!(ev.param("extra"), Some(5.0));
+    // 参照していない共通パラメータは足さない。参照していれば足す
+    assert_eq!(ev.param("extra"), None);
+    let mut uses = Recipe::default();
+    uses.canvas.padding = Num::Expr("$extra".into());
+    assert_eq!(evaluate(&set.apply(&uses)).param("extra"), Some(5.0));
+    uses.canvas.padding = Num::Expr("$extra_wide".into());
+    assert_eq!(evaluate(&set.apply(&uses)).param("extra"), None);
     assert!(IconSet::from_json_str(r#"{ "format": "x", "version": 1 }"#).is_err());
     assert!(IconSet::from_json_str(r#"{ "format": "vector-mon/set", "version": 9 }"#).is_err());
     // 往復
@@ -80,4 +86,34 @@ fn export_writes_all_files_and_reports_missing() {
     assert!(dir.join("gear-outline.svg").exists());
     assert!(std::fs::read_to_string(dir.join("plus.svg")).unwrap().contains("<line"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn split_is_the_inverse_of_apply() {
+    let (set, icons) = load_set(&set_path()).unwrap();
+    for icon in &icons {
+        let orig = icon.recipe.as_ref().unwrap();
+        let (raw, shared) = set.split(&set.apply(orig), orig);
+        assert_eq!(&raw, orig, "{}", icon.rel);
+        assert_eq!(shared, set.parameters);
+    }
+    // 共通パラメータを編集 → セット側だけ変わる。図形の編集 → レシピ側だけ変わる
+    let orig = icons[5].recipe.as_ref().unwrap(); // plus（radius を持たない）
+    let mut edited = set.apply(orig);
+    edited.parameters.get_mut("stroke_width").unwrap().value = Num::Lit(2.5);
+    edited.parameters.get_mut("inset").unwrap().value = Num::Lit(4.0);
+    let (raw, shared) = set.split(&edited, orig);
+    assert_eq!(shared.get("stroke_width").unwrap().value, Num::Lit(2.5));
+    assert_eq!(raw.parameters.get("stroke_width").unwrap().value, Num::Lit(2.0));
+    assert_eq!(raw.parameters.get("inset").unwrap().value, Num::Lit(4.0));
+    assert!(raw.parameters.get("radius").is_none());
+}
+
+#[test]
+fn relative_paths() {
+    use std::path::Path;
+    use vmon_core::set::relative_path;
+    assert_eq!(relative_path(Path::new("C:/a/sets"), Path::new("C:/a/recipes/x.json")), "../recipes/x.json");
+    assert_eq!(relative_path(Path::new("C:/a"), Path::new("C:/a/x.json")), "x.json");
+    assert_eq!(relative_path(Path::new("C:/a"), Path::new("D:/b/x.json")), "D:/b/x.json");
 }

@@ -4,6 +4,7 @@
 mod app;
 mod canvas;
 mod panels;
+mod setview;
 mod storage;
 mod widgets;
 

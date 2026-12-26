@@ -8,6 +8,7 @@ pub const COLOR_BAD: Color32 = Color32::from_rgb(248, 113, 113);
 pub const COLOR_WARN: Color32 = Color32::from_rgb(250, 204, 21);
 pub const COLOR_EXPR: Color32 = Color32::from_rgb(251, 146, 60);
 pub const COLOR_DIM: Color32 = Color32::from_rgb(148, 163, 184);
+pub const COLOR_SET: Color32 = Color32::from_rgb(96, 165, 250);
 
 /// 数値または式を入力する欄。確定（Enter・フォーカスを外す）したときだけ新しい値を返す。
 pub fn num_field(ui: &mut egui::Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, current: &Num, width: f32) -> Option<Num> {

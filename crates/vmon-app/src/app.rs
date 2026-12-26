@@ -88,6 +88,8 @@ pub struct VectorMonApp {
     outline_cache: Option<(u64, vmon_core::outline::Outline)>,
     pub new_mod_kind: String,
     pub new_constraint: vmon_core::recipe::Constraint,
+    /// 開いているアイコンセット（なければ単体のレシピを編集）。
+    pub set: Option<crate::setview::SetState>,
 }
 
 impl VectorMonApp {
@@ -123,6 +125,7 @@ impl VectorMonApp {
                 enabled: true,
                 ..Default::default()
             },
+            set: None,
         };
         if let Some(p) = initial {
             app.open_path(p);
@@ -136,6 +139,7 @@ impl VectorMonApp {
 
     fn reevaluate(&mut self) {
         self.ev = evaluate(&self.recipe);
+        self.sync_set();
         self.rev += 1;
         if let Some(s) = self.selected
             && s >= self.recipe.entities.len()
@@ -221,7 +225,24 @@ impl VectorMonApp {
 
     // ---- ファイル ----
 
+    /// 履歴を区切ってレシピを開く（ファイル・セットのアイコンを開いたとき）。
+    pub fn load_recipe_fresh(&mut self, r: Recipe, path: Option<PathBuf>) {
+        self.recipe = r;
+        self.history = History::default();
+        self.edit_key = None;
+        self.selected = None;
+        self.canvas.drag = None;
+        self.path = path;
+        self.dirty = false;
+        self.canvas.reset_view();
+        self.reevaluate();
+    }
+
     pub fn load_sample(&mut self, i: usize) {
+        if !self.can_leave_set() {
+            return;
+        }
+        self.set = None;
         match Recipe::from_json_str(SAMPLES[i].1) {
             Ok(r) => {
                 self.replace_recipe(r);
@@ -244,6 +265,14 @@ impl VectorMonApp {
     }
 
     pub fn open_path(&mut self, p: PathBuf) {
+        if std::fs::read_to_string(&p).is_ok_and(|t| t.contains("\"vector-mon/set\"")) {
+            self.open_set(p);
+            return;
+        }
+        if !self.can_leave_set() {
+            return;
+        }
+        self.set = None;
         match std::fs::read_to_string(&p)
             .map_err(|e| e.to_string())
             .and_then(|t| Recipe::from_ai_text(&t))
@@ -261,6 +290,20 @@ impl VectorMonApp {
     }
 
     pub fn save(&mut self, save_as: bool) {
+        if self.set.is_some() {
+            if !save_as {
+                self.save_set();
+                return;
+            }
+            // セットの中で「名前を付けて保存」: セットの値を当てた単体のレシピとして書き出す（セットはそのまま）
+            if let Some(p) = rfd::FileDialog::new().add_filter("レシピ JSON", &["json"]).set_file_name(format!("{}.json", file_stem(&self.recipe))).save_file() {
+                match write_atomic(&p, self.recipe.to_json_pretty().as_bytes()) {
+                    Ok(()) => self.set_status(true, format!("単体のレシピとして保存しました: {}", p.display())),
+                    Err(e) => self.set_status(false, format!("保存できません: {e}")),
+                }
+            }
+            return;
+        }
         let path = match (&self.path, save_as) {
             (Some(p), false) => Some(p.clone()),
             _ => rfd::FileDialog::new()
@@ -514,6 +557,10 @@ impl VectorMonApp {
                 });
                 if ui.button("新規（空のレシピ）").clicked() {
                     ui.close();
+                    if !self.can_leave_set() {
+                        return;
+                    }
+                    self.set = None;
                     self.replace_recipe(Recipe::default());
                     self.path = None;
                     self.dirty = false;
@@ -530,6 +577,17 @@ impl VectorMonApp {
                 if ui.button("名前を付けて保存...").clicked() {
                     ui.close();
                     self.save(true);
+                }
+                ui.separator();
+                if ui.button("セットを開く...").clicked() {
+                    ui.close();
+                    if let Some(p) = rfd::FileDialog::new().add_filter("セット JSON", &["json"]).pick_file() {
+                        self.open_set(p);
+                    }
+                }
+                if ui.add_enabled(self.set.is_some(), egui::Button::new("セットを閉じる")).clicked() {
+                    ui.close();
+                    self.close_set();
                 }
                 ui.separator();
                 if ui.button("SVG を書き出す...").clicked() {
@@ -707,6 +765,10 @@ impl VectorMonApp {
             .and_then(|p| p.file_name())
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| if self.recipe.name.is_empty() { "無題".into() } else { self.recipe.name.clone() });
+        let name = match &self.set {
+            Some(s) => format!("{} / {name}", if s.set.name.is_empty() { "セット" } else { &s.set.name }),
+            None => name,
+        };
         let title = format!("{APP_TITLE} - {name}{}", if self.dirty { " *" } else { "" });
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -760,6 +822,9 @@ impl eframe::App for VectorMonApp {
                 }
             });
         });
+        if self.set.is_some() {
+            egui::Panel::bottom("set").show(ui, |ui| crate::setview::set_bar(self, ui, &ctx));
+        }
         egui::Panel::left("left").default_size(300.0).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| panels::left_panel(self, ui, &ctx));
         });

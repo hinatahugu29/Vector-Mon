@@ -74,10 +74,17 @@ impl IconSet {
     /// セットの中で評価するためのレシピ（共通パラメータとキャンバスの大きさを当てたもの）。
     pub fn apply(&self, recipe: &Recipe) -> Recipe {
         let mut r = recipe.clone();
+        let mut text: Option<String> = None;
         for p in &self.parameters.0 {
             match r.parameters.get_mut(&p.name) {
                 Some(local) => *local = p.clone(),
-                None => r.parameters.0.push(p.clone()),
+                // レシピに無い共通パラメータは、式で参照しているときだけ足す（使わないものは一覧を散らかさない）
+                None => {
+                    let t = text.get_or_insert_with(|| recipe.to_json_pretty());
+                    if references(t, &p.name) {
+                        r.parameters.0.push(p.clone());
+                    }
+                }
             }
         }
         if let Some(c) = &self.canvas {
@@ -205,4 +212,58 @@ pub fn export_set(set: &IconSet, icons: &[SetIcon], dir: &Path, opts: &ExportOpt
         }
     }
     rep
+}
+
+impl IconSet {
+    /// `apply` の逆: セットの中で編集したレシピ `edited` を、レシピのファイルに書く形（`original` の
+    /// 共通パラメータ・キャンバスの大きさを戻したもの）と、新しい共通パラメータに分ける。
+    pub fn split(&self, edited: &Recipe, original: &Recipe) -> (Recipe, Params) {
+        let mut raw = edited.clone();
+        let mut shared = Params::default();
+        for sp in &self.parameters.0 {
+            shared.0.push(edited.parameters.get(&sp.name).cloned().unwrap_or_else(|| sp.clone()));
+            match original.parameters.get(&sp.name) {
+                Some(orig) => {
+                    if let Some(p) = raw.parameters.get_mut(&sp.name) {
+                        *p = orig.clone();
+                    }
+                }
+                None => raw.parameters.0.retain(|p| p.name != sp.name),
+            }
+        }
+        if let Some(c) = &self.canvas {
+            if c.width.is_some() {
+                raw.canvas.width = original.canvas.width.clone();
+            }
+            if c.height.is_some() {
+                raw.canvas.height = original.canvas.height.clone();
+            }
+        }
+        (raw, shared)
+    }
+}
+
+/// `base` のディレクトリから `target` への相対パス（`/` 区切り）。ドライブが違うなどで作れなければ絶対パス。
+pub fn relative_path(base_dir: &Path, target: &Path) -> String {
+    use std::path::Component;
+    let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let (b, t) = (abs(base_dir), abs(target));
+    let bc: Vec<Component> = b.components().collect();
+    let tc: Vec<Component> = t.components().collect();
+    let same = |x: &Component, y: &Component| x.as_os_str().to_string_lossy().eq_ignore_ascii_case(&y.as_os_str().to_string_lossy());
+    if bc.first().zip(tc.first()).is_none_or(|(x, y)| !same(x, y)) {
+        return t.to_string_lossy().replace('\\', "/");
+    }
+    let common = bc.iter().zip(&tc).take_while(|(x, y)| same(x, y)).count();
+    let mut parts: Vec<String> = vec!["..".into(); bc.len() - common];
+    parts.extend(tc[common..].iter().map(|c| c.as_os_str().to_string_lossy().into_owned()));
+    parts.join("/")
+}
+
+/// JSON の文字列 `text` の中に `$name`（後ろに英数字・_ が続かない）があるか。
+fn references(text: &str, name: &str) -> bool {
+    let pat = format!("${name}");
+    text.match_indices(&pat).any(|(i, _)| {
+        text[i + pat.len()..].chars().next().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
+    })
 }

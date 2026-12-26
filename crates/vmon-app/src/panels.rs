@@ -11,7 +11,7 @@ use vmon_core::render::{RenderOptions, render_icon};
 use vmon_core::samples::SAMPLES;
 
 use crate::app::{BG_DARK, BG_LIGHT, FG_ON_DARK, FG_ON_LIGHT, VectorMonApp};
-use crate::widgets::{COLOR_BAD, COLOR_DIM, COLOR_EXPR, COLOR_OK, COLOR_WARN, num_field, text_field, value_label};
+use crate::widgets::{COLOR_BAD, COLOR_DIM, COLOR_EXPR, COLOR_OK, COLOR_SET, COLOR_WARN, num_field, text_field, value_label};
 
 pub const PREVIEW_SIZES: [u32; 5] = [16, 24, 32, 48, 64];
 
@@ -78,15 +78,38 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
 
     section(ui, "パラメータ");
     ui.label(RichText::new("変えると図形がレシピから作り直されます。式では $名前 で参照します。").color(COLOR_DIM).small());
+    if app.set.is_some() {
+        ui.label(RichText::new("「セット」の印は共通パラメータです。変えるとセットの全アイコンに反映されます。").color(COLOR_SET).small());
+    }
+    let mut share: Option<(String, bool)> = None;
     let mut remove: Option<usize> = None;
     for i in 0..app.recipe.parameters.0.len() {
         let prm = app.recipe.parameters.0[i].clone();
+        let shared = app.set.as_ref().map(|s| s.set.has_param(&prm.name));
         let evaluated = app.ev.params.get(i).and_then(|(_, v)| v.as_ref().ok().copied());
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("${}", prm.name)).monospace().strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("×").on_hover_text("このパラメータを削除").clicked() {
-                    remove = Some(i);
+                match shared {
+                    Some(true) => {
+                        if ui.small_button("個別に").on_hover_text("セット共通から外し、このアイコンだけの値にする（ほかのアイコンは自分のレシピの値に戻る）").clicked() {
+                            share = Some((prm.name.clone(), false));
+                        }
+                        ui.label(RichText::new("セット").color(COLOR_SET).small());
+                    }
+                    Some(false) => {
+                        if ui.small_button("共通に").on_hover_text("この値をセット共通にする（同じ名前のパラメータを持つアイコンはこの値になる）").clicked() {
+                            share = Some((prm.name.clone(), true));
+                        }
+                        if ui.small_button("×").on_hover_text("このパラメータを削除").clicked() {
+                            remove = Some(i);
+                        }
+                    }
+                    None => {
+                        if ui.small_button("×").on_hover_text("このパラメータを削除").clicked() {
+                            remove = Some(i);
+                        }
+                    }
                 }
                 if let Some(n) = num_field(ui, ("param", i), &prm.value, 90.0) {
                     app.edit(None, |r| r.parameters.0[i].value = n);
@@ -120,6 +143,9 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
         app.edit(None, |r| {
             r.parameters.0.remove(i);
         });
+    }
+    if let Some((name, to_shared)) = share {
+        app.set_param_shared(&name, to_shared);
     }
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut app.new_param_name).desired_width(120.0).hint_text("新しい名前"));

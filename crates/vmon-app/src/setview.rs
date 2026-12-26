@@ -1,0 +1,399 @@
+//! アイコンセットの画面（下部の帯）: 一覧のサムネイル、共通パラメータの編集の取り込み、保存と一括書き出し。
+//!
+//! 開いているアイコンは「セットの値を当てたレシピ」として普通に編集し、変更のたびに
+//! `IconSet::split` でレシピ側とセット側に書き分ける（どちらも保存までメモリ上）。
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui::{self, Color32, RichText};
+use vmon_core::constraints::ConstraintState;
+use vmon_core::recipe::Recipe;
+use vmon_core::render::{RenderOptions, render_icon};
+use vmon_core::set::{ExportOptions, IconSet, SetIcon, export_set, load_set, relative_path};
+use vmon_core::{evaluate, write_atomic};
+
+use crate::app::{BG_LIGHT, FG_ON_LIGHT, VectorMonApp};
+use crate::widgets::{COLOR_BAD, COLOR_DIM, COLOR_OK, COLOR_WARN};
+
+pub struct Thumb {
+    key: String,
+    tex: Option<egui::TextureHandle>,
+    /// エラーの数と、満たしていない拘束の数。
+    errors: usize,
+    violated: usize,
+}
+
+pub struct SetState {
+    pub path: PathBuf,
+    pub set: IconSet,
+    pub icons: Vec<SetIcon>,
+    pub current: Option<usize>,
+    pub icon_dirty: Vec<bool>,
+    pub set_dirty: bool,
+    thumbs: Vec<Option<Thumb>>,
+    pub thumb_px: u32,
+    pub export: ExportOptions,
+}
+
+impl SetState {
+    pub fn any_dirty(&self) -> bool {
+        self.set_dirty || self.icon_dirty.iter().any(|d| *d)
+    }
+    fn reset_lists(&mut self) {
+        self.icon_dirty.resize(self.icons.len(), false);
+        self.thumbs.clear();
+        self.thumbs.resize_with(self.icons.len(), || None);
+    }
+}
+
+impl VectorMonApp {
+    pub fn open_set(&mut self, path: PathBuf) {
+        if !self.can_leave_set() {
+            return;
+        }
+        // 区切りを正規化した絶対パスにする（ファイルダイアログの初期フォルダに使うため）
+        let path = std::path::absolute(&path).unwrap_or(path);
+        match load_set(&path) {
+            Ok((set, icons)) => {
+                let n = icons.len();
+                let mut st = SetState {
+                    path: path.clone(),
+                    set,
+                    icons,
+                    current: None,
+                    icon_dirty: Vec::new(),
+                    set_dirty: false,
+                    thumbs: Vec::new(),
+                    thumb_px: 48,
+                    export: ExportOptions { svg: true, outline_svg: false, png: None, foreground: FG_ON_LIGHT },
+                };
+                st.reset_lists();
+                let first = st.icons.iter().position(|i| i.recipe.is_ok());
+                let bad = st.icons.iter().filter(|i| i.recipe.is_err()).count();
+                self.set = Some(st);
+                self.settings.last_path = Some(path.clone());
+                if let Some(i) = first {
+                    self.open_set_icon(i);
+                }
+                let mut msg = format!("セット {} を開きました（アイコン {n}）", path.display());
+                if bad > 0 {
+                    msg += &format!("。読めないレシピが {bad} 個あります");
+                }
+                self.set_status(bad == 0, msg);
+            }
+            Err(e) => self.set_status(false, e),
+        }
+    }
+
+    /// セットのアイコン i を編集対象にする（Undo の履歴はアイコンごとに区切る）。
+    pub fn open_set_icon(&mut self, i: usize) {
+        let Some(st) = &mut self.set else { return };
+        let Some(Ok(raw)) = st.icons.get(i).map(|x| &x.recipe) else { return };
+        let applied = st.set.apply(raw);
+        st.current = Some(i);
+        let path = st.icons[i].path.clone();
+        let dirty = st.icon_dirty[i] || st.set_dirty;
+        self.load_recipe_fresh(applied, Some(path));
+        self.dirty = dirty;
+    }
+
+    /// 編集のたびに呼ぶ: 開いているアイコンの変更をレシピ側とセット側に書き分ける。
+    pub fn sync_set(&mut self) {
+        let Some(st) = &mut self.set else { return };
+        let Some(c) = st.current else { return };
+        let Ok(orig) = &st.icons[c].recipe else { return };
+        let (raw, shared) = st.set.split(&self.recipe, orig);
+        if &raw != orig {
+            st.icons[c].recipe = Ok(raw);
+            st.icon_dirty[c] = true;
+        }
+        if shared != st.set.parameters {
+            st.set.parameters = shared;
+            st.set_dirty = true;
+        }
+    }
+
+    /// セットを閉じても（別のファイルを開いても）よいか。未保存の変更があれば断る。
+    pub fn can_leave_set(&mut self) -> bool {
+        if self.set.as_ref().is_some_and(SetState::any_dirty) {
+            self.set_status(false, "セットに未保存の変更があります。保存（Ctrl+S）してから開いてください");
+            return false;
+        }
+        true
+    }
+
+    pub fn close_set(&mut self) {
+        if self.can_leave_set() {
+            // 開いていたアイコンは単体のレシピ（ファイルの値）として開き直す
+            let cur = self.set.as_ref().and_then(|s| s.current.and_then(|c| s.icons[c].recipe.clone().ok().map(|r| (r, s.icons[c].path.clone()))));
+            self.set = None;
+            if let Some((r, p)) = cur {
+                self.load_recipe_fresh(r, Some(p));
+            }
+            self.set_status(true, "セットを閉じました");
+        }
+    }
+
+    /// セットの変更をすべて保存する（変更のあったレシピとセットのファイル）。
+    pub fn save_set(&mut self) {
+        let Some(st) = &mut self.set else { return };
+        let mut n = 0;
+        let mut errs = Vec::new();
+        for i in 0..st.icons.len() {
+            if !st.icon_dirty[i] {
+                continue;
+            }
+            if let Ok(r) = &st.icons[i].recipe {
+                match write_atomic(&st.icons[i].path, r.to_json_pretty().as_bytes()) {
+                    Ok(()) => {
+                        st.icon_dirty[i] = false;
+                        n += 1;
+                    }
+                    Err(e) => errs.push(format!("{}: {e}", st.icons[i].path.display())),
+                }
+            }
+        }
+        if st.set_dirty {
+            match write_atomic(&st.path, st.set.to_json_pretty().as_bytes()) {
+                Ok(()) => {
+                    st.set_dirty = false;
+                    n += 1;
+                }
+                Err(e) => errs.push(format!("{}: {e}", st.path.display())),
+            }
+        }
+        if errs.is_empty() {
+            self.dirty = false;
+            self.set_status(true, format!("セットを保存しました（{n} ファイル）"));
+        } else {
+            self.set_status(false, format!("保存できないファイルがあります: {}", errs.join(" / ")));
+        }
+    }
+
+    /// パラメータをセット共通にする（true）／外して個別の値にする（false）。この操作は Undo の対象外。
+    pub fn set_param_shared(&mut self, name: &str, to_shared: bool) {
+        let Some(st) = &mut self.set else { return };
+        let msg = if to_shared {
+            let Some(p) = self.recipe.parameters.get(name).cloned() else { return };
+            st.set.parameters.0.push(p);
+            format!("${name} をセット共通にしました（同じ名前を持つアイコンはこの値になります）")
+        } else {
+            st.set.parameters.0.retain(|p| p.name != name);
+            format!("${name} をセット共通から外しました（このアイコンでは今の値を使います）")
+        };
+        st.set_dirty = true;
+        self.dirty = true;
+        self.sync_set();
+        self.set_status(true, msg);
+    }
+
+    fn add_icon_dialog(&mut self) {
+        let Some(st) = &self.set else { return };
+        let dir = st.path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let Some(p) = rfd::FileDialog::new().add_filter("レシピ JSON", &["json"]).set_directory(&dir).pick_file() else {
+            return;
+        };
+        let rel = relative_path(&dir, &p);
+        let recipe = std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| Recipe::from_json_str(&t));
+        let ok = recipe.is_ok();
+        let st = self.set.as_mut().unwrap();
+        st.set.icons.push(rel.clone());
+        st.icons.push(SetIcon { rel: rel.clone(), path: p, recipe });
+        st.set_dirty = true;
+        st.reset_lists();
+        let i = st.icons.len() - 1;
+        if ok {
+            self.open_set_icon(i);
+        }
+        self.dirty = true;
+        self.set_status(ok, format!("セットに {rel} を追加しました"));
+    }
+
+    fn remove_current_icon(&mut self) {
+        let Some(st) = &mut self.set else { return };
+        let Some(c) = st.current else { return };
+        if st.icon_dirty[c] {
+            self.set_status(false, "このアイコンに未保存の変更があります。保存してから外してください");
+            return;
+        }
+        let rel = st.set.icons.remove(c);
+        st.icons.remove(c);
+        st.icon_dirty.remove(c);
+        st.set_dirty = true;
+        st.current = None;
+        st.reset_lists();
+        let next = st.icons.iter().position(|i| i.recipe.is_ok());
+        if let Some(i) = next {
+            self.open_set_icon(i);
+        }
+        self.dirty = true;
+        self.set_status(true, format!("セットから {rel} を外しました（ファイルは残っています）"));
+    }
+
+    fn export_set_dialog(&mut self) {
+        let Some(st) = &self.set else { return };
+        let start = st.path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let Some(dir) = rfd::FileDialog::new().set_directory(&start).pick_folder() else { return };
+        let rep = export_set(&st.set, &st.icons, &dir, &st.export);
+        let mut msg = format!("{} ファイルを書き出しました: {}", rep.written.len(), dir.display());
+        if !rep.warnings.is_empty() {
+            msg += &format!("（注意: {}）", rep.warnings.iter().map(|(n, m)| format!("{n} {m}")).collect::<Vec<_>>().join("、"));
+        }
+        if !rep.failed.is_empty() {
+            msg += &format!("（失敗: {}）", rep.failed.iter().map(|(n, m)| format!("{n} {m}")).collect::<Vec<_>>().join("、"));
+        }
+        self.set_status(rep.failed.is_empty(), msg);
+    }
+}
+
+/// 下部の帯。セットを開いていないときは何も描かない。
+pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
+    let Some(st) = &mut app.set else { return };
+    let mut open: Option<usize> = None;
+    let mut action: Option<&str> = None;
+    ui.horizontal(|ui| {
+        let name = if st.set.name.is_empty() { "セット" } else { st.set.name.as_str() };
+        ui.label(RichText::new(format!("{name}{}", if st.any_dirty() { " *" } else { "" })).strong());
+        let shared: Vec<String> = st.set.parameters.0.iter().map(|p| format!("${}={}", p.name, p.value.to_text())).collect();
+        ui.label(RichText::new(format!("共通: {}", shared.join(" "))).color(COLOR_DIM).small())
+            .on_hover_text("セット共通のパラメータ。パラメータ欄で「セット」の印が付いた値を変えると、全アイコンに反映されます");
+        ui.separator();
+        if ui.button("保存").on_hover_text("変更のあったレシピとセットのファイルを保存（Ctrl+S）").clicked() {
+            action = Some("save");
+        }
+        if ui.button("一括書き出し...").clicked() {
+            action = Some("export");
+        }
+        ui.checkbox(&mut st.export.svg, "SVG");
+        ui.checkbox(&mut st.export.outline_svg, "輪郭 SVG");
+        let mut png = st.export.png.is_some();
+        if ui.checkbox(&mut png, "PNG").changed() {
+            st.export.png = png.then_some(256);
+        }
+        if let Some(s) = &mut st.export.png {
+            ui.add(egui::DragValue::new(s).range(8..=2048).suffix(" px"));
+        }
+        ui.separator();
+        if ui.button("追加...").on_hover_text("レシピのファイルをセットに加える").clicked() {
+            action = Some("add");
+        }
+        if ui.add_enabled(st.current.is_some(), egui::Button::new("外す")).on_hover_text("開いているアイコンをセットの一覧から外す（ファイルは消しません）").clicked() {
+            action = Some("remove");
+        }
+        ui.separator();
+        egui::ComboBox::from_id_salt("thumb_px")
+            .selected_text(format!("{} px", st.thumb_px))
+            .width(70.0)
+            .show_ui(ui, |ui| {
+                for s in [16, 24, 32, 48, 64] {
+                    ui.selectable_value(&mut st.thumb_px, s, format!("{s} px"));
+                }
+            });
+        if ui.button("閉じる").clicked() {
+            action = Some("close");
+        }
+    });
+    let px = st.thumb_px;
+    let ppp = ctx.pixels_per_point();
+    egui::ScrollArea::horizontal().show(ui, |ui| {
+        ui.horizontal(|ui| {
+            for i in 0..st.icons.len() {
+                // サムネイル: 開いているアイコンは編集中のレシピ、それ以外はセットの値を当てたもの
+                let applied = match (&st.icons[i].recipe, st.current == Some(i)) {
+                    (Ok(_), true) => Some(app.recipe.clone()),
+                    (Ok(r), false) => Some(st.set.apply(r)),
+                    (Err(_), _) => None,
+                };
+                let key = applied.as_ref().map(|r| r.to_json_pretty() + &px.to_string()).unwrap_or_default();
+                if st.thumbs[i].as_ref().is_none_or(|t| t.key != key) {
+                    st.thumbs[i] = Some(make_thumb(ctx, i, applied.as_ref(), px, key));
+                }
+                let t = st.thumbs[i].as_ref().unwrap();
+                let cur = st.current == Some(i);
+                let frame = egui::Frame::NONE
+                    .fill(Color32::from_rgb(BG_LIGHT[0], BG_LIGHT[1], BG_LIGHT[2]))
+                    .inner_margin(6.0)
+                    .corner_radius(4.0)
+                    .stroke(if cur { egui::Stroke::new(2.0, Color32::from_rgb(96, 165, 250)) } else { egui::Stroke::NONE });
+                let resp = ui
+                    .vertical(|ui| {
+                        frame.show(ui, |ui| {
+                            let side = (px.max(32) as f32).max(px as f32);
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+                            match &t.tex {
+                                Some(tex) => {
+                                    let size = tex.resolution_vec2() / ppp;
+                                    let r = egui::Rect::from_center_size(rect.center(), size);
+                                    ui.painter().image(tex.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                                }
+                                None => {
+                                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(20.0), COLOR_BAD);
+                                }
+                            }
+                        });
+                        let stem = st.icons[i].stem();
+                        let dirty = if st.icon_dirty[i] { " *" } else { "" };
+                        let (dot, col) = match (&st.icons[i].recipe, t.errors, t.violated) {
+                            (Err(_), _, _) => ("●", COLOR_BAD),
+                            (_, e, _) if e > 0 => ("●", COLOR_BAD),
+                            (_, _, v) if v > 0 => ("●", COLOR_WARN),
+                            _ => ("●", COLOR_OK),
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(dot).color(col).small());
+                            ui.label(RichText::new(format!("{stem}{dirty}")).small().strong_if(cur));
+                        });
+                    })
+                    .response
+                    .interact(egui::Sense::click());
+                let hover = match &st.icons[i].recipe {
+                    Err(e) => format!("{}\n読めません: {e}", st.icons[i].rel),
+                    Ok(_) => format!("{}\nエラー {}・満たしていない拘束 {}", st.icons[i].rel, t.errors, t.violated),
+                };
+                if resp.on_hover_text(hover).clicked() && !cur && st.icons[i].recipe.is_ok() {
+                    open = Some(i);
+                }
+            }
+        });
+    });
+    match action {
+        Some("save") => app.save_set(),
+        Some("export") => app.export_set_dialog(),
+        Some("add") => app.add_icon_dialog(),
+        Some("remove") => app.remove_current_icon(),
+        Some("close") => app.close_set(),
+        _ => {}
+    }
+    if let Some(i) = open {
+        app.open_set_icon(i);
+    }
+}
+
+fn make_thumb(ctx: &egui::Context, i: usize, recipe: Option<&Recipe>, px: u32, key: String) -> Thumb {
+    let Some(r) = recipe else {
+        return Thumb { key, tex: None, errors: 1, violated: 0 };
+    };
+    let ev = evaluate(r);
+    let errors = ev.error_count();
+    let violated = ev
+        .constraints
+        .iter()
+        .filter(|c| c.state != ConstraintState::Satisfied && r.constraints[c.index].enabled)
+        .count();
+    // 1 画素 = 画面の 1 ピクセルで表示する（小さいサイズの見え方をそのまま確かめるため）
+    let opts = RenderOptions { foreground: FG_ON_LIGHT, background: Some(ev.background.unwrap_or(BG_LIGHT)) };
+    let tex = render_icon(&ev, px, &opts).map(|pm| {
+        let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
+        ctx.load_texture(format!("set-thumb-{i}"), img, egui::TextureOptions::NEAREST)
+    });
+    Thumb { key, tex, errors, violated }
+}
+
+trait StrongIf {
+    fn strong_if(self, b: bool) -> Self;
+}
+impl StrongIf for RichText {
+    fn strong_if(self, b: bool) -> Self {
+        if b { self.strong() } else { self }
+    }
+}
