@@ -61,7 +61,8 @@ fn arg<'a>(c: &'a Constraint, which: &str) -> Result<&'a str, String> {
 }
 
 fn geom_of(ctx: &mut Ctx, id: &str) -> Result<Geom, String> {
-    ctx.entity_by_id(id).map(|e| e.geom)
+    // 角丸・トリム・閉じた円弧は、元の図形で拘束を判定する
+    ctx.entity_by_id(id).map(|e| e.geom.base().clone())
 }
 
 fn point(ctx: &mut Ctx, r: &str) -> Result<P, String> {

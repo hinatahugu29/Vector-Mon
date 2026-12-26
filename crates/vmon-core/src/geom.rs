@@ -131,6 +131,14 @@ fn polar(c: P, r: f64, deg: f64) -> P {
 }
 
 impl Geom {
+    /// 元の図形（`Path` なら `base`、ほかは自分）。代表点・拘束・参照はこちらで扱う。
+    pub fn base(&self) -> &Geom {
+        match self {
+            Geom::Path { base, .. } => base.base(),
+            g => g,
+        }
+    }
+
     /// 名前付きの代表点（拘束・参照・ドラッグ用）。
     pub fn named_points(&self) -> Vec<(String, P)> {
         match self {
@@ -180,6 +188,17 @@ impl Geom {
         match (self, name) {
             (Geom::Line { a, b }, "length") => Some(a.dist(*b)),
             (Geom::Line { a, b }, "angle") => Some((b.y - a.y).atan2(b.x - a.x).to_degrees()),
+            (Geom::Polyline { pts, closed }, "length") => {
+                let mut l: f64 = pts.windows(2).map(|w| w[0].dist(w[1])).sum();
+                if *closed && pts.len() > 2 {
+                    l += pts[pts.len() - 1].dist(pts[0]);
+                }
+                Some(l)
+            }
+            (Geom::Arc { r, start, end, .. }, "length") => {
+                let (s, e) = normalized_sweep(*start, *end);
+                Some(r * (e - s).to_radians())
+            }
             (Geom::Rect { x, w, .. }, "right") => Some(x + w),
             (Geom::Rect { y, h, .. }, "bottom") => Some(y + h),
             (Geom::Rect { x, w, .. }, "cx") => Some(x + w / 2.0),
@@ -543,6 +562,89 @@ pub fn arc_to_cubics(c: P, r: f64, start: f64, end: f64) -> Vec<(P, P, P)> {
         out.push((c1, c2, p3));
     }
     out
+}
+
+/// 始点 `a`・通過点 `m`・終点 `b` を通る円弧（中心, 半径, 開始角, 終了角）。
+/// 角度は `start` から `end` へ時計回り（y 下向き）に描いて `m` を通る向き。3 点が一直線なら None。
+pub fn arc_through(a: P, m: P, b: P) -> Option<(P, f64, f64, f64)> {
+    let d = 2.0 * (a.x * (m.y - b.y) + m.x * (b.y - a.y) + b.x * (a.y - m.y));
+    if d.abs() < 1e-9 {
+        return None;
+    }
+    let (a2, m2, b2) = (a.dot(a), m.dot(m), b.dot(b));
+    let c = p(
+        (a2 * (m.y - b.y) + m2 * (b.y - a.y) + b2 * (a.y - m.y)) / d,
+        (a2 * (b.x - m.x) + m2 * (a.x - b.x) + b2 * (m.x - a.x)) / d,
+    );
+    let ang = |q: P| (q.y - c.y).atan2(q.x - c.x).to_degrees();
+    let (sa, sm, sb) = (ang(a), ang(m), ang(b));
+    let cw = |from: f64, to: f64| (to - from).rem_euclid(360.0);
+    // 時計回りに a → m → b なら a から b、そうでなければ b から a
+    let (start, end) = if cw(sa, sm) <= cw(sa, sb) { (sa, sa + cw(sa, sb)) } else { (sb, sb + cw(sb, sa)) };
+    Some((c, a.dist(c), start, end))
+}
+
+/// 開いた線（直線・円弧・折れ線）の、長さの割合 `t`（0〜1）の位置。ほかの図形は None。
+pub fn point_at_fraction(g: &Geom, t: f64) -> Option<P> {
+    let t = t.clamp(0.0, 1.0);
+    match g {
+        Geom::Line { a, b } => Some(a.add(b.sub(*a).scale(t))),
+        Geom::Arc { c, r, start, end } => {
+            let (s, e) = normalized_sweep(*start, *end);
+            Some(polar(*c, *r, s + (e - s) * t))
+        }
+        Geom::Polyline { pts, closed: false } => trim_polyline(pts, 0.0, t).last().copied(),
+        _ => None,
+    }
+}
+
+/// 点 `q` に最も近い、開いた線の上の位置を長さの割合（0〜1）で返す。
+pub fn nearest_fraction(g: &Geom, q: P) -> Option<f64> {
+    match g {
+        Geom::Line { a, b } => {
+            let ab = b.sub(*a);
+            let l2 = ab.dot(ab);
+            (l2 > 1e-18).then(|| (q.sub(*a).dot(ab) / l2).clamp(0.0, 1.0))
+        }
+        Geom::Arc { c, start, end, .. } => {
+            let (s, e) = normalized_sweep(*start, *end);
+            let sweep = e - s;
+            if sweep <= 0.0 {
+                return None;
+            }
+            let a = (q.y - c.y).atan2(q.x - c.x).to_degrees();
+            let d = (a - s).rem_euclid(360.0);
+            // 弧の外なら近い端へ
+            if d <= sweep {
+                Some(d / sweep)
+            } else if d - sweep < 360.0 - d {
+                Some(1.0)
+            } else {
+                Some(0.0)
+            }
+        }
+        Geom::Polyline { pts, closed: false } => {
+            let lens: Vec<f64> = pts.windows(2).map(|w| w[0].dist(w[1])).collect();
+            let total: f64 = lens.iter().sum();
+            if total <= 1e-12 {
+                return None;
+            }
+            let mut best = (f64::INFINITY, 0.0);
+            let mut acc = 0.0;
+            for (i, w) in pts.windows(2).enumerate() {
+                let ab = w[1].sub(w[0]);
+                let l2 = ab.dot(ab);
+                let t = if l2 > 1e-18 { (q.sub(w[0]).dot(ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                let d = q.dist(w[0].add(ab.scale(t)));
+                if d < best.0 {
+                    best = (d, (acc + t * lens[i]) / total);
+                }
+                acc += lens[i];
+            }
+            Some(best.1)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

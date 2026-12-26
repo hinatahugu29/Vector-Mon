@@ -126,7 +126,7 @@ Vector-Mon は、アイコンを「図形の集まり」ではなく「寸法と
 - `$名前`: パラメータ。組み込み: `$width` `$height` `$cx`（幅/2）`$cy`（高さ/2）`$pad`（canvas.padding）
 - `@図形id.属性`: 他の図形の値
   - 寸法の項目: `@body.x`、`@lens.r`
-  - 派生値: 矩形 `right` `bottom` `cx` `cy`、円・円弧 `left` `right` `top` `bottom` `d`、直線 `length` `angle`
+  - 派生値: 矩形 `right` `bottom` `cx` `cy`、円・円弧 `left` `right` `top` `bottom` `d`、直線 `length` `angle`、折れ線・円弧 `length`（全長・弧の長さ）、楕円 `left` `right` `top` `bottom`
   - 代表点の座標: `@handle.p2.x`、`@body.tr.y`
 - 関数: `min(a,b)` `max(a,b)` `abs` `sqrt` `sin` `cos` `tan`（度） `atan2(y,x)`（度を返す） `round` `floor` `ceil`
 

@@ -5,7 +5,7 @@
 //! 式を数値へ置き換えるのは [`freeze_field`] による明示操作だけ。
 
 use crate::eval::Evaluation;
-use crate::geom::{Geom, P, p};
+use crate::geom::{Geom, P, nearest_fraction, p, point_at_fraction};
 use crate::recipe::{Num, Param, Recipe};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -20,6 +20,12 @@ pub enum HandleKind {
     ArcAngle { key: String },
     /// 楕円の右下（rx, ry を変える）。
     EllipseSize,
+    /// トリムの端（trim_start / trim_end）。線に沿って動かす。
+    Trim { key: String },
+    /// 星の内側の半径（中心からの距離で inner を変える）。
+    Inner,
+    /// 角丸の半径（`corner` 番目の頂点から辺に沿った距離で round を変える）。
+    Round { corner: usize },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +69,12 @@ pub fn handles(recipe: &Recipe, ev: &Evaluation, entity: usize) -> Vec<Handle> {
     let Some(Ok(ee)) = ev.entities.get(entity) else {
         return Vec::new();
     };
+    let mut v = base_handles(recipe, ee, entity);
+    v.extend(extra_handles(recipe, ee, entity));
+    v
+}
+
+fn base_handles(recipe: &Recipe, ee: &crate::eval::EntityEval, entity: usize) -> Vec<Handle> {
     if recipe.entities.get(entity).is_some_and(|e| e.kind == "polygon") {
         // 正多角形・星は中心と外側の半径（最初の頂点）で動かす
         let c = p(ee.value("cx").unwrap_or(0.0), ee.value("cy").unwrap_or(0.0));
@@ -75,6 +87,63 @@ pub fn handles(recipe: &Recipe, ev: &Evaluation, entity: usize) -> Vec<Handle> {
         ];
     }
     geom_handles(recipe, entity, &ee.geom)
+}
+
+/// 角丸をつける頂点（折れ線は 2 番目、多角形は最初の頂点）と、その前後の頂点。
+fn round_corner(g: &Geom, closed_shape: bool) -> Option<(usize, P, P, P)> {
+    let Geom::Polyline { pts, closed } = g else { return None };
+    let n = pts.len();
+    if n < 3 {
+        return None;
+    }
+    let k = if closed_shape || *closed { 0 } else { 1 };
+    Some((k, pts[(k + n - 1) % n], pts[k], pts[(k + 1) % n]))
+}
+
+/// 追加の寸法（トリム・星の内側・角丸）を動かす点。書かれている項目だけ。
+fn extra_handles(recipe: &Recipe, ee: &crate::eval::EntityEval, entity: usize) -> Vec<Handle> {
+    let e = &recipe.entities[entity];
+    let base = ee.geom.base();
+    let mut v = Vec::new();
+    for key in ["trim_start", "trim_end"] {
+        if e.field(key).is_some()
+            && let Some(t) = ee.value(key)
+            && let Some(q) = point_at_fraction(base, t)
+        {
+            v.push(mk(recipe, entity, key, q, HandleKind::Trim { key: key.into() }, &[key]));
+        }
+    }
+    if e.kind == "polygon"
+        && e.inner.is_some()
+        && let Geom::Polyline { pts, .. } = base
+        && pts.len() > 1
+    {
+        v.push(mk(recipe, entity, "inner", pts[1], HandleKind::Inner, &["inner"]));
+    }
+    if e.round.is_some()
+        && let Some(r) = ee.value("round")
+        && let Some((k, a, b, _)) = round_corner(base, e.kind == "polygon")
+    {
+        let u = a.sub(b);
+        let l = u.len();
+        if l > 1e-9 {
+            // 接点までの距離 t = r / tan(半角)。表示は辺の半分まで
+            let c = round_corner(base, e.kind == "polygon").unwrap().3;
+            let half = corner_half_angle(a, b, c);
+            let t = if half > 1e-6 { (r / half.tan()).min(l / 2.0) } else { 0.0 };
+            v.push(mk(recipe, entity, "round", b.add(u.scale(t / l)), HandleKind::Round { corner: k }, &["round"]));
+        }
+    }
+    v
+}
+
+fn corner_half_angle(a: P, b: P, c: P) -> f64 {
+    let (u, w) = (a.sub(b), c.sub(b));
+    let (lu, lw) = (u.len(), w.len());
+    if lu < 1e-9 || lw < 1e-9 {
+        return 0.0;
+    }
+    (u.dot(w) / (lu * lw)).clamp(-1.0, 1.0).acos() / 2.0
 }
 
 fn geom_handles(recipe: &Recipe, entity: usize, g: &Geom) -> Vec<Handle> {
@@ -194,6 +263,37 @@ pub fn drag_handle(
             let y0 = ee.value("y").unwrap_or(0.0);
             write(recipe, h.entity, "w", snap(to.x, step) - x0, &mut res);
             write(recipe, h.entity, "h", snap(to.y, step) - y0, &mut res);
+        }
+        HandleKind::Trim { key } => {
+            if let Some(t) = nearest_fraction(ee.geom.base(), to) {
+                let t = snap(t, step.map(|_| 0.05));
+                // 始まりと終わりが重ならないように
+                let t = if key == "trim_start" {
+                    t.min(ee.value("trim_end").unwrap_or(1.0) - 0.05).max(0.0)
+                } else {
+                    t.max(ee.value("trim_start").unwrap_or(0.0) + 0.05).min(1.0)
+                };
+                write(recipe, h.entity, key, t, &mut res);
+            }
+        }
+        HandleKind::Inner => {
+            let c = p(ee.value("cx").unwrap_or(0.0), ee.value("cy").unwrap_or(0.0));
+            write(recipe, h.entity, "inner", snap(to.dist(c), step).max(0.0), &mut res);
+        }
+        HandleKind::Round { corner } => {
+            let is_polygon = recipe.entities[h.entity].kind == "polygon";
+            if let Some((k, a, b, c)) = round_corner(ee.geom.base(), is_polygon)
+                && k == *corner
+            {
+                let u = a.sub(b);
+                let l = u.len();
+                let half = corner_half_angle(a, b, c);
+                if l > 1e-9 && half > 1e-6 {
+                    let t = (to.sub(b).dot(u) / l).clamp(0.0, l / 2.0);
+                    let r = snap(t * half.tan(), step.map(|s| s / 2.0)).max(0.0);
+                    write(recipe, h.entity, "round", r, &mut res);
+                }
+            }
         }
         HandleKind::EllipseSize => {
             let cx = ee.value("cx").unwrap_or(0.0);

@@ -73,6 +73,8 @@ pub struct VectorMonApp {
     pub path: Option<PathBuf>,
     pub dirty: bool,
     pub selected: Option<usize>,
+    /// Ctrl+クリックで選んだ 2 つ目の図形（関係を付ける相手）。
+    pub selected2: Option<usize>,
     /// 拘束一覧で指している拘束が参照する図形と点（毎フレーム作り直す）。
     pub highlight: Vec<(usize, Option<String>)>,
     pub canvas: CanvasState,
@@ -113,6 +115,7 @@ impl VectorMonApp {
             path: None,
             dirty: false,
             selected: None,
+            selected2: None,
             highlight: Vec::new(),
             canvas: CanvasState::default(),
             settings,
@@ -153,6 +156,7 @@ impl VectorMonApp {
             && s >= self.recipe.entities.len()
         {
             self.selected = None;
+            self.selected2 = None;
         }
     }
 
@@ -183,6 +187,7 @@ impl VectorMonApp {
     pub fn replace_recipe(&mut self, r: Recipe) {
         self.edit(None, |cur| *cur = r);
         self.selected = None;
+        self.selected2 = None;
         self.canvas.drag = None;
     }
 
@@ -239,6 +244,7 @@ impl VectorMonApp {
         self.history = History::default();
         self.edit_key = None;
         self.selected = None;
+        self.selected2 = None;
         self.canvas.drag = None;
         self.path = path;
         self.dirty = false;
@@ -483,7 +489,7 @@ impl VectorMonApp {
             let (tool, dup, nudge) = ctx.input_mut(|i| {
                 use crate::canvas::Tool;
                 let none = egui::Modifiers::NONE;
-                let tool = [(egui::Key::V, Tool::Select), (egui::Key::L, Tool::Line), (egui::Key::R, Tool::Rect), (egui::Key::C, Tool::Circle)]
+                let tool = [(egui::Key::V, Tool::Select), (egui::Key::L, Tool::Line), (egui::Key::R, Tool::Rect), (egui::Key::C, Tool::Circle), (egui::Key::P, Tool::Polyline), (egui::Key::A, Tool::Arc3)]
                     .into_iter()
                     .find(|(k, _)| i.consume_key(none, *k))
                     .map(|(_, t)| t);
@@ -504,6 +510,13 @@ impl VectorMonApp {
             });
             if let Some(t) = tool {
                 self.canvas.tool = t;
+                self.canvas.clicks.clear();
+            }
+            if self.canvas.tool == crate::canvas::Tool::Polyline
+                && !self.canvas.clicks.is_empty()
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+            {
+                crate::canvas::finish_click_tool(self);
             }
             if dup {
                 self.duplicate_selected();
@@ -523,6 +536,8 @@ impl VectorMonApp {
             self.canvas.tool = crate::canvas::Tool::Select;
             self.canvas.drag = None;
             self.selected = None;
+            self.selected2 = None;
+            self.canvas.clicks.clear();
         }
     }
 
@@ -536,6 +551,7 @@ impl VectorMonApp {
     }
 
     pub fn delete_entity(&mut self, i: usize) {
+        self.selected2 = None;
         let id = self.recipe.entities[i].id.clone();
         let refs = self.recipe.reference_count(&id);
         self.edit(None, |r| {
@@ -851,6 +867,7 @@ impl eframe::App for VectorMonApp {
                     let r = ui.selectable_label(self.canvas.tool == tool, format!("{label} ({key})"));
                     if r.clicked() {
                         self.canvas.tool = tool;
+                        self.canvas.clicks.clear();
                     }
                 }
                 ui.separator();

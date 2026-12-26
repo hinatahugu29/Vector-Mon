@@ -206,6 +206,7 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
         ui.horizontal(|ui| {
             if ui.selectable_label(app.selected == Some(i), text).clicked() {
                 app.selected = Some(i);
+                app.selected2 = None;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("×").on_hover_text("削除").clicked() {
@@ -601,6 +602,7 @@ fn inspector(app: &mut VectorMonApp, ui: &mut egui::Ui, i: usize) {
             app.edit(None, |r| r.entities[i].hidden = h);
         }
     });
+    relate_section(app, ui, i);
     ui.label(RichText::new("スタイル（既定 = レシピ全体の既定に従う）").small());
     crate::style_ui::style_grid(app, ui, crate::style_ui::StyleTarget::Entity(i));
 }
@@ -850,4 +852,58 @@ fn field_step(key: &str, snap: f64) -> (f64, Option<f64>, Option<f64>) {
         "r" | "rx" | "ry" | "inner" | "round" => (if snap > 0.0 { snap } else { 0.1 }, Some(0.0), None),
         _ => (if snap > 0.0 { snap } else { 0.1 }, None, None),
     }
+}
+
+/// 関係を付ける: 選んだ図形（と Ctrl+クリックした 2 つ目）に付けられる拘束を挙げ、押すと付けて解く。
+fn relate_section(app: &mut VectorMonApp, ui: &mut egui::Ui, i: usize) {
+    let other = app.selected2.filter(|j| *j != i && *j < app.recipe.entities.len());
+    let list = match other {
+        Some(j) => vmon_core::relate::suggest_pair(&app.recipe, &app.ev, i, j),
+        None => vmon_core::relate::suggest_single(&app.recipe, &app.ev, i),
+    };
+    ui.add_space(4.0);
+    match other {
+        Some(j) => {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("関係を付ける: {} と {}", app.recipe.entities[i].id, app.recipe.entities[j].id)).strong());
+                if ui.small_button("×").on_hover_text("2 つ目の選択を外す").clicked() {
+                    app.selected2 = None;
+                }
+            });
+            ui.label(RichText::new(format!("{} を基準にして、{} の数値の寸法を動かします", app.recipe.entities[i].id, app.recipe.entities[j].id)).color(COLOR_DIM).small());
+        }
+        None => {
+            ui.label(RichText::new("関係を付ける").strong());
+            ui.label(RichText::new("Ctrl+クリックでもう 1 つ図形を選ぶと、平行・接する・点を重ねる などを付けられます").color(COLOR_DIM).small());
+        }
+    }
+    let mut chosen = None;
+    ui.horizontal_wrapped(|ui| {
+        for s in &list {
+            if ui.small_button(&s.label).on_hover_text(constraint_text(&s.constraint)).clicked() {
+                chosen = Some(s.constraint.clone());
+            }
+        }
+    });
+    if let Some(c) = chosen {
+        let text = constraint_text(&c);
+        app.edit(None, |r| r.constraints.push(c));
+        // 基準の図形は動かさない
+        let pinned: Vec<(usize, String)> = app.recipe.entities[i].field_keys().into_iter().map(|k| (i, k)).collect();
+        let last = app.recipe.constraints.len() - 1;
+        let violated = app.ev.constraints.iter().any(|c| c.index == last && c.state != ConstraintState::Satisfied);
+        if violated {
+            app.solve_now(&pinned);
+        } else {
+            app.set_status(true, format!("拘束 {text} を付けました（すでに満たしています）"));
+        }
+    }
+}
+
+fn constraint_text(c: &vmon_core::recipe::Constraint) -> String {
+    let mut s = format!("{} {}", c.kind, c.a.as_deref().unwrap_or(""));
+    if let Some(b) = &c.b {
+        s.push_str(&format!(" · {b}"));
+    }
+    s
 }

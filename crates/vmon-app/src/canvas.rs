@@ -7,6 +7,7 @@ use vmon_core::edit::{DragResult, Handle, drag_handle, drag_params, entity_from_
 use vmon_core::geom::Geom;
 use vmon_core::geom::{Affine, P, p};
 use vmon_core::render::{RenderOptions, render_view};
+use vmon_core::recipe::{Entity, Num};
 use vmon_core::{Evaluation, Recipe};
 
 use crate::app::{BG_DARK, BG_LIGHT, FG_ON_DARK, FG_ON_LIGHT, VectorMonApp};
@@ -40,18 +41,28 @@ pub enum Tool {
     Line,
     Rect,
     Circle,
+    /// クリックで頂点を置く（ダブルクリック・Enter で確定、Esc で取り消し）。
+    Polyline,
+    /// 3 点（始点・通過点・終点）をクリックして円弧。
+    Arc3,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 4] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 6] = [
         (Tool::Select, "選択", "V"),
         (Tool::Line, "直線", "L"),
         (Tool::Rect, "矩形", "R"),
         (Tool::Circle, "円", "C"),
+        (Tool::Polyline, "折れ線", "P"),
+        (Tool::Arc3, "円弧 3 点", "A"),
     ];
+    /// クリックで点を置いていくツールか。
+    pub fn is_click_tool(self) -> bool {
+        matches!(self, Tool::Polyline | Tool::Arc3)
+    }
     fn kind(self) -> Option<&'static str> {
         match self {
-            Tool::Select => None,
+            Tool::Select | Tool::Polyline | Tool::Arc3 => None,
             Tool::Line => Some("line"),
             Tool::Rect => Some("rect"),
             Tool::Circle => Some("circle"),
@@ -69,6 +80,8 @@ pub struct CanvasState {
     pub param_lock: bool,
     pub drag: Option<Drag>,
     pub hover_world: Option<P>,
+    /// 折れ線・3 点円弧のツールで置いた点。
+    pub clicks: Vec<P>,
     texture: Option<egui::TextureHandle>,
     tex_key: Option<(u64, [i32; 4], u32, bool)>,
 }
@@ -83,6 +96,7 @@ impl Default for CanvasState {
             param_lock: false,
             drag: None,
             hover_world: None,
+            clicks: Vec::new(),
             texture: None,
             tex_key: None,
         }
@@ -396,6 +410,48 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         );
     }
 
+    // 折れ線・3 点円弧の途中（置いた点とカーソルまで）
+    if app.canvas.tool.is_click_tool() && !app.canvas.clicks.is_empty() {
+        let alt0 = ui.input(|i| i.modifiers.alt);
+        let snap0 = if alt0 || app.settings.snap <= 0.0 { None } else { Some(app.settings.snap) };
+        let mut pts = app.canvas.clicks.clone();
+        if let Some(w) = app.canvas.hover_world {
+            pts.push(p(snap_v(w.x, snap0), snap_v(w.y, snap0)));
+        }
+        let g = match (app.canvas.tool, pts.len()) {
+            (Tool::Arc3, 3) => vmon_core::geom::arc_through(pts[0], pts[1], pts[2]).map(|(c, r, start, end)| Geom::Arc { c, r, start, end }),
+            _ => Some(Geom::Polyline { pts: pts.clone(), closed: false }),
+        };
+        if let Some(g) = g {
+            for (q, _) in g.flatten(tol) {
+                painter.add(Shape::line(q.iter().map(|q| view.to_screen(*q)).collect(), Stroke::new(1.5, ACCENT)));
+            }
+        }
+        for q in &app.canvas.clicks {
+            painter.circle_filled(view.to_screen(*q), 3.5, ACCENT);
+        }
+        let hint = match app.canvas.tool {
+            Tool::Arc3 => ["始点", "通過点", "終点"].get(app.canvas.clicks.len()).copied().unwrap_or(""),
+            _ => "ダブルクリック・Enter で確定 / 最初の点で閉じる / Esc で取り消し",
+        };
+        if let Some(w) = app.canvas.hover_world {
+            painter.text(view.to_screen(w) + vec2(12.0, 12.0), egui::Align2::LEFT_TOP, hint, egui::FontId::proportional(12.0), ACCENT);
+        }
+    }
+    // 2 つ目の選択（関係を付ける相手）
+    if let Some(j) = app.selected2 {
+        let col = Color32::from_rgb(167, 139, 250);
+        for item in app.ev.scene.iter().filter(|s| s.entity == j && !s.copy) {
+            for (pts, closed) in item.geom.flatten(tol) {
+                let mut sp: Vec<Pos2> = pts.iter().map(|q| view.to_screen(item.transform.apply(*q))).collect();
+                if closed && let Some(f) = sp.first().copied() {
+                    sp.push(f);
+                }
+                painter.add(Shape::line(sp, Stroke::new(2.5, col)));
+            }
+        }
+    }
+
     // ---- マウス操作 ----
     if panning || space {
         return;
@@ -406,7 +462,22 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     if pressed && response.hovered() && let Some(hp) = hover {
         app.canvas.param_mode = false;
         let world = view.to_world(hp);
-        if let Some(kind) = app.canvas.tool.kind() {
+        let ctrl = ui.input(|i| i.modifiers.command);
+        if app.canvas.tool.is_click_tool() {
+            let q = p(snap_v(world.x, snap), snap_v(world.y, snap));
+            // ダブルクリックの 2 回目は同じ点なので足さない（確定は下の double_clicked で）
+            if !app.canvas.clicks.last().is_some_and(|l| l.dist(q) < 1e-9) {
+                app.canvas.clicks.push(q);
+            }
+            if app.canvas.tool == Tool::Arc3 && app.canvas.clicks.len() >= 3 {
+                finish_click_tool(app);
+            }
+        } else if ctrl && app.canvas.tool == Tool::Select && app.selected.is_some() {
+            // Ctrl+クリック: 2 つ目の図形（関係を付ける相手）
+            let tol = 6.0 / view.scale as f64;
+            let hit = hit_test(&app.ev, world, tol, app.settings.show_construction);
+            app.selected2 = hit.filter(|h| Some(*h) != app.selected);
+        } else if let Some(kind) = app.canvas.tool.kind() {
             let a = p(snap_v(world.x, snap), snap_v(world.y, snap));
             app.canvas.drag = Some(Drag::Create { kind, a, b: a });
         } else if let Some(h) = hovered_handle.clone() {
@@ -422,6 +493,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             let tol = 6.0 / view.scale as f64;
             let hit = hit_test(&app.ev, world, tol, app.settings.show_construction);
             app.selected = hit;
+            app.selected2 = None;
             if let Some(entity) = hit {
                 app.canvas.drag = Some(Drag::Body {
                     entity,
@@ -434,6 +506,10 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                 });
             }
         }
+    }
+
+    if app.canvas.tool == Tool::Polyline && response.double_clicked() && app.canvas.clicks.len() >= 2 {
+        finish_click_tool(app);
     }
 
     if primary_down {
@@ -564,4 +640,51 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
 
 fn snap_v(v: f64, step: Option<f64>) -> f64 {
     snap(v, step)
+}
+
+/// 折れ線・3 点円弧のツールで置いた点から図形を作る（足りなければ何もしない）。
+pub fn finish_click_tool(app: &mut VectorMonApp) {
+    let pts = std::mem::take(&mut app.canvas.clicks);
+    let e = match app.canvas.tool {
+        Tool::Polyline => {
+            let mut pts = pts;
+            pts.dedup_by(|a, b| a.dist(*b) < 1e-9);
+            if pts.len() < 2 {
+                app.set_status(false, "折れ線は 2 点以上置いてください（ダブルクリック・Enter で確定）");
+                return;
+            }
+            // 最後の点を最初の点に重ねたら閉じた折れ線
+            let closed = pts.len() >= 4 && pts[0].dist(*pts.last().unwrap()) < 1e-9;
+            if closed {
+                pts.pop();
+            }
+            let id = app.recipe.fresh_id("polyline");
+            let mut e = Entity::new_default("polyline", id);
+            e.points = Some(pts.iter().map(|q| [Num::lit(q.x), Num::lit(q.y)]).collect());
+            e.closed = closed;
+            e
+        }
+        Tool::Arc3 => {
+            let [a, m, b] = [pts[0], pts[1], pts[2]];
+            let Some((c, r, start, end)) = vmon_core::geom::arc_through(a, m, b) else {
+                app.set_status(false, "3 点が一直線上にあるため円弧を作れません");
+                return;
+            };
+            let id = app.recipe.fresh_id("arc");
+            let mut e = Entity::new_default("arc", id);
+            e.cx = Some(Num::lit(c.x));
+            e.cy = Some(Num::lit(c.y));
+            e.r = Some(Num::lit(r));
+            e.start = Some(Num::lit(start));
+            e.end = Some(Num::lit(end));
+            e
+        }
+        _ => return,
+    };
+    let id = e.id.clone();
+    app.edit(None, |r| r.entities.push(e));
+    app.selected2 = None;
+    app.selected = Some(app.recipe.entities.len() - 1);
+    app.canvas.tool = Tool::Select;
+    app.set_status(true, format!("図形「{id}」を追加しました"));
 }
