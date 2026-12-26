@@ -202,6 +202,7 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
     }
     let mut remove_c = None;
     let mut toggle_c = None;
+    let mut bake_c = None;
     let mut hl = Vec::new();
     for st in &app.ev.constraints {
         let c = &app.recipe.constraints[st.index];
@@ -235,6 +236,14 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
                 if ui.checkbox(&mut en, "").on_hover_text("有効／無効").changed() {
                     toggle_c = Some(st.index);
                 }
+                if vmon_core::bake::BAKEABLE.contains(&c.kind.as_str())
+                    && ui
+                        .small_button("式に")
+                        .on_hover_text("この関係を、片方の図形の数値を式（@id.点.x など）に書き換えて構造にします。拘束は確認用に残ります")
+                        .clicked()
+                {
+                    bake_c = Some(st.index);
+                }
             });
         });
         if row.response.contains_pointer() {
@@ -253,6 +262,14 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
         }
     }
     app.highlight.extend(hl);
+    if let Some(i) = bake_c {
+        let mut res = Err(String::new());
+        app.edit(None, |r| res = vmon_core::bake::bake_constraint(r, i));
+        match res {
+            Ok(m) => app.set_status(true, m),
+            Err(m) => app.set_status(false, format!("式にできませんでした: {m}")),
+        }
+    }
     if let Some(i) = remove_c {
         app.edit(None, |r| {
             r.constraints.remove(i);

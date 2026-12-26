@@ -3,6 +3,7 @@
 //! レシピ（JSON）を正本とし、`Recipe → evaluate → Evaluation(scene)` で図形を生成する。
 //! SVG / PNG 書き出し、拘束の判定と限定ソルバー、キャンバス編集の補助もここに置く。
 
+pub mod bake;
 pub mod constraints;
 pub mod edit;
 pub mod eval;

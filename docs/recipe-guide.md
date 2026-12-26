@@ -129,14 +129,26 @@ Vector-Mon は、アイコンを「図形の集まり」ではなく「寸法と
 
 ## モディファイア（modifiers）
 
-図形の複製を生成します（元の図形はそのまま、複製は変換付き）。
+図形の複製を足す（mirror / rotate_array）か、図形を型で切り抜きます（subtract / intersect）。書いた順に適用されます。
 
 | type | 引数 |
 |---|---|
 | `mirror` | `entities: [id...]`、`axis`（`vertical`=左右反転 / `horizontal`=上下反転）、`at`（省略で中心） |
 | `rotate_array` | `entities: [id...]`、`count`（元を含む個数、式可）、`cx`,`cy`（省略で中心）、`step`（1 個ごとの角度、省略で 360/count） |
 
+| `subtract` | `entities: [id...]`（切られる図形）、`cutters: [id...]`（型の図形）、`gap`（型の範囲を外側へ広げる量、式可、省略で 0）、`keep`（true なら型も描く、省略で描かない） |
+| `intersect` | `subtract` と同じ引数。型の範囲の内側だけを残す |
+
 左右対称のアイコンは、左半分を描いて `mirror` を使うと、片側の修正が反対側にも反映されます。
+
+**切り抜き（subtract / intersect）**: 型の「覆う範囲」は、閉じた図形（円・矩形・閉じた折れ線）ならその内側、
+線ならその描かれる太さ、さらに `gap` だけ外側です。バッジの周りにすき間を空ける、鍵穴を抜く、といった用途に使います。
+型の図形は `construction: true` にしても使えます。モディファイアは書いた順に適用され、切り抜きの後のミラーや回転配列では型も一緒に変換されます。
+例（フォルダの右下にバッジを置き、周り 1.5 を空ける）:
+
+```json
+{ "type": "subtract", "entities": ["body", "tab"], "cutters": ["badge"], "gap": "$gap", "keep": true }
+```
 
 ## サンプル（虫眼鏡）
 

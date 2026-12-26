@@ -16,7 +16,7 @@ Grid-Mon（グリッドとレシピ JSON でロゴを作る）の兄弟アプリ
 | `crates/vmon-app` | egui デスクトップ UI（`vector-mon.exe`） |
 | `crates/vmon-cli` | 検査と書き出しの最小 CLI（`vector-mon-cli.exe`） |
 
-依存: eframe/egui 0.38.1、tiny-skia 0.12、rfd 0.18、arboard 3、serde / serde_json（Grid-Mon と同じ）。ライセンスは tiny-skia が BSD-3-Clause、rfd が MIT、ほかは MIT OR Apache-2.0。
+依存: eframe/egui 0.38.1、tiny-skia 0.12、rfd 0.18、arboard 3、serde / serde_json（ここまで Grid-Mon と同じ）、i_overlay 9.5（輪郭の合成用）。ライセンスは tiny-skia が BSD-3-Clause、rfd が MIT、ほかは MIT OR Apache-2.0。
 
 ## 実行
 
@@ -24,6 +24,7 @@ Grid-Mon（グリッドとレシピ JSON でロゴを作る）の兄弟アプリ
 cargo test --workspace
 cargo run --release -p vmon-app
 cargo run --release -p vmon-cli -- render examples/recipes/gear.json --svg gear.svg --png gear.png --size 256
+cargo run --release -p vmon-cli -- render examples/recipes/folder_add.json --outline-svg folder_add-outline.svg
 ```
 
 設定と自動保存は `%APPDATA%\Vector-Mon\` に置きます。
@@ -39,6 +40,9 @@ cargo run --release -p vmon-cli -- render examples/recipes/gear.json --svg gear.
 - Ctrl+D: 複製、矢印キー: 選択図形を 0.5 ずつ移動（Shift で 1）
 - 図形の id を変えると、式・拘束・モディファイアの参照も書き換えます
 - 拘束一覧の行にマウスを乗せると、参照している図形（黄）と点（丸）をキャンバスで示します
+- 拘束の行の「式に」: その関係を式（`@lens.cx` など）に書き換えて、ソルバーなしで常に満たす構造にします（拘束は確認用に残ります）
+- モディファイア欄: ミラー・回転配列・引き算・交差を追加・編集します。引き算は「型の図形」の覆う範囲（＋すき間）で切り抜きます。型の図形は描かれず、桃色の破線で示されます
+- 書き出し: 通常の SVG（基本要素＋mask）と、輪郭 SVG（線を輪郭にし切り抜きと合成した 1 本のパス）。表示メニューの「合成後の輪郭」で輪郭 SVG の形をキャンバスに重ねられます
 - Ctrl+Z / Ctrl+Y: 元に戻す / やり直す、Ctrl+S: 保存、Ctrl+O: 開く、Delete: 選択中の図形を削除
 
 ## AI と使う
@@ -48,4 +52,4 @@ cargo run --release -p vmon-cli -- render examples/recipes/gear.json --svg gear.
 
 ## サンプル
 
-`examples/recipes/`: フォルダ（`folder.json`）、虫眼鏡（`magnifier.json`）、歯車（`gear.json`、回転配列）、家（`house.json`、左右ミラー）。
+`examples/recipes/`: フォルダ（`folder.json`）、虫眼鏡（`magnifier.json`）、歯車（`gear.json`、回転配列）、家（`house.json`、左右ミラー）、フォルダに追加（`folder_add.json`、引き算ですき間を空けたバッジ）。
