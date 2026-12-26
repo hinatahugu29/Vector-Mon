@@ -85,81 +85,37 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
     if app.set.is_some() {
         ui.label(RichText::new("「セット」の印は共通パラメータです。変えるとセットの全アイコンに反映されます。").color(COLOR_SET).small());
     }
-    let mut share: Option<(String, bool)> = None;
-    let mut remove: Option<usize> = None;
-    let mut moved: Option<(usize, usize)> = None;
-    let n_params = app.recipe.parameters.0.len();
-    let mut rename: Option<(String, String)> = None;
-    for i in 0..app.recipe.parameters.0.len() {
-        let prm = app.recipe.parameters.0[i].clone();
-        let shared = app.set.as_ref().map(|s| s.set.has_param(&prm.name));
-        let evaluated = app.ev.params.get(i).and_then(|(_, v)| v.as_ref().ok().copied());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("$").monospace().strong());
-            if shared == Some(true) {
-                ui.label(RichText::new(&prm.name).monospace().strong());
-            } else if let Some(s) = text_field(ui, ("param_name", i), &prm.name, 84.0, "")
-                && s.trim() != prm.name
-            {
-                rename = Some((prm.name.clone(), s.trim().to_string()));
+    let mut acts = ParamActs::default();
+    // 見出しのないものを先に、見出しごとに最初に出てきた順でまとめる
+    let mut sections: Vec<(Option<String>, Vec<usize>)> = Vec::new();
+    for (i, p) in app.recipe.parameters.0.iter().enumerate() {
+        match sections.iter_mut().find(|(g, _)| *g == p.group) {
+            Some((_, v)) => v.push(i),
+            None => sections.push((p.group.clone(), vec![i])),
+        }
+    }
+    sections.sort_by_key(|(g, _)| g.is_some());
+    for (group, idx) in &sections {
+        let rows = |ui: &mut egui::Ui, app: &mut VectorMonApp, acts: &mut ParamActs| {
+            for (k, &i) in idx.iter().enumerate() {
+                let prev = k.checked_sub(1).map(|k| idx[k]);
+                let next = idx.get(k + 1).copied();
+                param_row(ui, app, i, prev, next, acts);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                match shared {
-                    Some(true) => {
-                        if ui.small_button("個別に").on_hover_text("セット共通から外し、このアイコンだけの値にする（ほかのアイコンは自分のレシピの値に戻る）").clicked() {
-                            share = Some((prm.name.clone(), false));
-                        }
-                        ui.label(RichText::new("セット").color(COLOR_SET).small());
-                    }
-                    Some(false) => {
-                        if ui.small_button("共通に").on_hover_text("この値をセット共通にする（同じ名前のパラメータを持つアイコンはこの値になる）").clicked() {
-                            share = Some((prm.name.clone(), true));
-                        }
-                        if ui.small_button("×").on_hover_text("このパラメータを削除").clicked() {
-                            remove = Some(i);
-                        }
-                    }
-                    None => {
-                        if ui.small_button("×").on_hover_text("このパラメータを削除").clicked() {
-                            remove = Some(i);
-                        }
-                    }
-                }
-                if ui.add_enabled(i + 1 < n_params, egui::Button::new("↓").small()).on_hover_text("下へ（並びは表示とレシピの順だけで、計算には影響しません）").clicked() {
-                    moved = Some((i, i + 1));
-                }
-                if ui.add_enabled(i > 0, egui::Button::new("↑").small()).on_hover_text("上へ").clicked() {
-                    moved = Some((i, i - 1));
-                }
-                let field = NumField::new(ui, ("param", i), &prm.value, 64.0).step(prm.step).range(prm.min, prm.max);
-                if let Some(NumEdit { value: n, gesture }) = field.show(ui) {
-                    let key = format!("param-num-{i}");
-                    app.edit(gesture.then_some(key.as_str()), |r| r.parameters.0[i].value = n);
-                }
-            });
-        });
-        match prm.value {
-            Num::Lit(mut v) => {
-                let lo = prm.min.unwrap_or(0.0_f64.min(v));
-                let hi = prm.max.unwrap_or((v * 2.0).max(lo + 1.0).max(24.0));
-                let step = prm.step.unwrap_or(0.0);
-                let resp = ui.add(
-                    egui::Slider::new(&mut v, lo..=hi)
-                        .step_by(step)
-                        .show_value(false),
-                );
-                if resp.changed() {
-                    let key = format!("param-slider-{i}");
-                    app.edit(Some(&key), |r| r.parameters.0[i].value = Num::lit(v));
-                }
-            }
-            Num::Expr(_) => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("式").color(COLOR_EXPR).small());
-                    value_label(ui, evaluated);
-                });
+        };
+        match group {
+            None => rows(ui, app, &mut acts),
+            Some(g) => {
+                egui::CollapsingHeader::new(RichText::new(format!("{g}（{}）", idx.len())).strong())
+                    .id_salt(("param_group", g))
+                    .default_open(true)
+                    .show(ui, |ui| rows(ui, app, &mut acts));
             }
         }
+    }
+    let ParamActs { share, remove, moved, rename, regroup } = acts;
+    if let Some((i, g)) = regroup {
+        app.edit(None, |r| r.parameters.0[i].group = g);
     }
     if let Some(i) = remove {
         app.edit(None, |r| {
@@ -188,7 +144,7 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
             && app.recipe.parameters.get(&name).is_none();
         if ui.add_enabled(valid, egui::Button::new("追加")).clicked() {
             app.edit(None, |r| {
-                r.parameters.0.push(Param { name, value: Num::Lit(1.0), min: Some(0.0), max: Some(12.0), step: Some(0.5) })
+                r.parameters.0.push(Param { name, value: Num::Lit(1.0), min: Some(0.0), max: Some(12.0), step: Some(0.5), group: None })
             });
             app.new_param_name.clear();
         }
@@ -931,4 +887,122 @@ fn constraint_text(c: &vmon_core::recipe::Constraint) -> String {
         s.push_str(&format!(" · {b}"));
     }
     s
+}
+
+/// パラメータ欄の行で押されたもの（描き終えてからまとめて当てる）。
+#[derive(Default)]
+struct ParamActs {
+    share: Option<(String, bool)>,
+    remove: Option<usize>,
+    moved: Option<(usize, usize)>,
+    rename: Option<(String, String)>,
+    /// (パラメータの番号, 新しい見出し)
+    regroup: Option<(usize, Option<String>)>,
+}
+
+/// パラメータ 1 行（名前・値・並べ替え・削除と、スライダー）。`prev` `next` は同じ見出しの中の前後。
+fn param_row(ui: &mut egui::Ui, app: &mut VectorMonApp, i: usize, prev: Option<usize>, next: Option<usize>, acts: &mut ParamActs) {
+    let prm = app.recipe.parameters.0[i].clone();
+    let shared = app.set.as_ref().map(|s| s.set.has_param(&prm.name));
+    let evaluated = app.ev.params.get(i).and_then(|(_, v)| v.as_ref().ok().copied());
+    let groups: Vec<String> = {
+        let mut g: Vec<String> = app.recipe.parameters.0.iter().filter_map(|p| p.group.clone()).collect();
+        g.dedup();
+        g.sort();
+        g.dedup();
+        g
+    };
+    ui.horizontal(|ui| {
+        let menu = egui::containers::menu::MenuButton::new(RichText::new("$").monospace().strong())
+            .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside));
+        menu.ui(ui, |ui| {
+            ui.label(RichText::new("見出し（同じ見出しのパラメータをまとめて折りたためます）").small());
+            // メニューの中は Ui の id が毎フレーム同じとは限らないので、欄の id は全体で一意のものにする
+            let gid = egui::Id::NULL.with(("param_group_edit", i));
+            let cur = prm.group.clone().unwrap_or_default();
+            let mut text = ui.data_mut(|d| d.get_temp::<String>(gid)).unwrap_or_else(|| cur.clone());
+            let resp = ui.add(egui::TextEdit::singleline(&mut text).id(gid.with("edit")).hint_text("新しい見出し").desired_width(140.0));
+            if resp.has_focus() {
+                ui.data_mut(|d| d.insert_temp(gid, text));
+            } else {
+                ui.data_mut(|d| d.remove_temp::<String>(gid));
+                if resp.lost_focus() && text.trim() != cur {
+                    let s = text.trim().to_string();
+                    acts.regroup = Some((i, (!s.is_empty()).then_some(s)));
+                    ui.close();
+                }
+            }
+            for g in &groups {
+                if prm.group.as_deref() != Some(g.as_str()) && ui.button(format!("「{g}」へ")).clicked() {
+                    acts.regroup = Some((i, Some(g.clone())));
+                    ui.close();
+                }
+            }
+            if prm.group.is_some() && ui.button("見出しから外す").clicked() {
+                acts.regroup = Some((i, None));
+                ui.close();
+            }
+        })
+        .0
+        .on_hover_text("見出しを付ける・外す");
+        if shared == Some(true) {
+            ui.label(RichText::new(&prm.name).monospace().strong());
+        } else if let Some(s) = text_field(ui, ("param_name", i), &prm.name, 84.0, "")
+            && s.trim() != prm.name
+        {
+            acts.rename = Some((prm.name.clone(), s.trim().to_string()));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            match shared {
+                Some(true) => {
+                    if ui.small_button("個別に").on_hover_text("セット共通から外し、このアイコンだけの値にする（ほかのアイコンは自分のレシピの値に戻る）").clicked() {
+                        acts.share = Some((prm.name.clone(), false));
+                    }
+                    ui.label(RichText::new("セット").color(COLOR_SET).small());
+                }
+                Some(false) => {
+                    if ui.small_button("共通に").on_hover_text("この値をセット共通にする（同じ名前のパラメータを持つアイコンはこの値になる）").clicked() {
+                        acts.share = Some((prm.name.clone(), true));
+                    }
+                    if ui.small_button("×").on_hover_text("このパラメータを削除").clicked() {
+                        acts.remove = Some(i);
+                    }
+                }
+                None => {
+                    if ui.small_button("×").on_hover_text("このパラメータを削除").clicked() {
+                        acts.remove = Some(i);
+                    }
+                }
+            }
+            if ui.add_enabled(next.is_some(), egui::Button::new("↓").small()).on_hover_text("下へ（並びは表示とレシピの順だけで、計算には影響しません）").clicked() {
+                acts.moved = next.map(|j| (i, j));
+            }
+            if ui.add_enabled(prev.is_some(), egui::Button::new("↑").small()).on_hover_text("上へ").clicked() {
+                acts.moved = prev.map(|j| (i, j));
+            }
+            let field = NumField::new(ui, ("param", i), &prm.value, 64.0).step(prm.step).range(prm.min, prm.max);
+            if let Some(NumEdit { value: n, gesture }) = field.show(ui) {
+                let key = format!("param-num-{i}");
+                app.edit(gesture.then_some(key.as_str()), |r| r.parameters.0[i].value = n);
+            }
+        });
+    });
+    match prm.value {
+        Num::Lit(mut v) => {
+            let lo = prm.min.unwrap_or(0.0_f64.min(v));
+            let hi = prm.max.unwrap_or((v * 2.0).max(lo + 1.0).max(24.0));
+            let step = prm.step.unwrap_or(0.0);
+            let resp = ui.add(egui::Slider::new(&mut v, lo..=hi).step_by(step).show_value(false));
+            if resp.changed() {
+                let key = format!("param-slider-{i}");
+                app.edit(Some(&key), |r| r.parameters.0[i].value = Num::lit(v));
+            }
+        }
+        Num::Expr(_) => {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("式").color(COLOR_EXPR).small());
+                value_label(ui, evaluated);
+            });
+        }
+    }
 }

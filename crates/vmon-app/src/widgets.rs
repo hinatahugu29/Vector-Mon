@@ -318,6 +318,49 @@ mod tests {
         result
     }
 
+    /// 数値欄を右へ 40 px ドラッグしたときの最後の値。
+    fn drag_right(shift: bool) -> Option<f64> {
+        let ctx = egui::Context::default();
+        let num = Num::lit(9.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
+        let mut rect = egui::Rect::NOTHING;
+        let mut last = None;
+        let mods = egui::Modifiers { shift, ..Default::default() };
+        for frame in 0..14 {
+            let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            input.events.push(egui::Event::ModifiersChanged(mods));
+            let c = rect.center();
+            match frame {
+                0 => {}
+                1 => input.events.push(egui::Event::PointerMoved(c)),
+                2 => input.events.push(egui::Event::PointerButton { pos: c, button: egui::PointerButton::Primary, pressed: true, modifiers: mods }),
+                3..=12 => input.events.push(egui::Event::PointerMoved(c + egui::vec2(4.0 * (frame - 2) as f32, 0.0))),
+                _ => input.events.push(egui::Event::PointerButton { pos: c + egui::vec2(40.0, 0.0), button: egui::PointerButton::Primary, pressed: false, modifiers: mods }),
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                let edit = NumField::new(ui, "d", &num, 80.0).step(Some(0.5)).show(ui);
+                if frame == 0 {
+                    rect = ui.min_rect();
+                }
+                if let Some(NumEdit { value: Num::Lit(v), .. }) = edit {
+                    last = Some(v);
+                }
+            });
+            out.textures_delta.clear();
+        }
+        last
+    }
+
+    #[test]
+    fn shift_drag_is_fine_adjustment() {
+        let (coarse, fine) = (drag_right(false).expect("ドラッグで変わる"), drag_right(true).expect("Shift ドラッグで変わる"));
+        eprintln!("drag 40px: coarse {coarse}, fine {fine}");
+        let (dc, df) = (coarse - 9.0, fine - 9.0);
+        assert!(dc > 0.0 && df > 0.0, "{coarse} {fine}");
+        // 同じ距離で 1/10（刻みに丸めるので少しずれてよい）
+        assert!((df * 10.0 - dc).abs() <= 0.5 + 1e-9, "{dc} {df}");
+    }
+
     #[test]
     fn shift_wheel_is_fine_adjustment() {
         assert_eq!(wheel_once(false), Some(9.5));

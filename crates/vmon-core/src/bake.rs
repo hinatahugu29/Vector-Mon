@@ -203,7 +203,7 @@ fn plan(recipe: &Recipe, ev: &Evaluation, c: &crate::recipe::Constraint, dst: &R
                         (dst.index, kx, format!("@{s}.p1.x + ${name} * (@{s}.p2.x - @{s}.p1.x)")),
                         (dst.index, ky, format!("@{s}.p1.y + ${name} * (@{s}.p2.y - @{s}.p1.y)")),
                     ],
-                    params: vec![Param { name, value: Num::Lit(t), min: Some(0.0), max: Some(1.0), step: Some(0.01) }],
+                    params: vec![Param { name, value: Num::Lit(t), min: Some(0.0), max: Some(1.0), step: Some(0.01), group: None }],
                 })
             } else if let Some((cc, _)) = g.as_circle() {
                 let deg = ((q.y - cc.y).atan2(q.x - cc.x).to_degrees() * 100.0).round() / 100.0;
@@ -213,7 +213,7 @@ fn plan(recipe: &Recipe, ev: &Evaluation, c: &crate::recipe::Constraint, dst: &R
                         (dst.index, kx, format!("@{s}.cx + @{s}.r * cos(${name})")),
                         (dst.index, ky, format!("@{s}.cy + @{s}.r * sin(${name})")),
                     ],
-                    params: vec![Param { name, value: Num::Lit(deg), min: Some(-180.0), max: Some(180.0), step: Some(1.0) }],
+                    params: vec![Param { name, value: Num::Lit(deg), min: Some(-180.0), max: Some(180.0), step: Some(1.0), group: None }],
                 })
             } else {
                 Err("point_on は b が線か円・円弧のときだけ式にできます".into())

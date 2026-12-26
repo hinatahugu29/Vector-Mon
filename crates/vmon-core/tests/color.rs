@@ -53,7 +53,7 @@ fn opacity_applies_to_render_and_svg() {
              "style": { "fill": "#000000", "stroke": "none", "opacity": "$o" } }"##,
     );
     let mut r = r;
-    r.parameters.0.push(vmon_core::recipe::Param { name: "o".into(), value: Num::Lit(0.4), min: None, max: None, step: None });
+    r.parameters.0.push(vmon_core::recipe::Param { name: "o".into(), value: Num::Lit(0.4), min: None, max: None, step: None, group: None });
     assert!(errors(&r).is_empty(), "{:?}", errors(&r));
     let ev = evaluate(&r);
     let svg = to_svg(&ev, "");

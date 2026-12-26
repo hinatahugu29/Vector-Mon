@@ -121,6 +121,8 @@ pub struct Param {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub step: Option<f64>,
+    /// パラメータ欄での見出し（同じ見出しのものをまとめて折りたためる）。
+    pub group: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -135,6 +137,8 @@ enum ParamRepr {
         max: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none", serialize_with = "ser_opt_f64")]
         step: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
     },
 }
 
@@ -180,7 +184,7 @@ impl Serialize for Params {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let mut m = s.serialize_map(Some(self.0.len()))?;
         for p in &self.0 {
-            if p.min.is_none() && p.max.is_none() && p.step.is_none() {
+            if p.min.is_none() && p.max.is_none() && p.step.is_none() && p.group.is_none() {
                 m.serialize_entry(&p.name, &p.value)?;
             } else {
                 m.serialize_entry(
@@ -190,6 +194,7 @@ impl Serialize for Params {
                         min: p.min,
                         max: p.max,
                         step: p.step,
+                        group: p.group.clone(),
                     },
                 )?;
             }
@@ -216,18 +221,21 @@ impl<'de> Deserialize<'de> for Params {
                             min: None,
                             max: None,
                             step: None,
+                            group: None,
                         },
                         ParamRepr::Full {
                             value,
                             min,
                             max,
                             step,
+                            group,
                         } => Param {
                             name,
                             value,
                             min,
                             max,
                             step,
+                            group,
                         },
                     };
                     out.push(p);
@@ -751,6 +759,7 @@ impl Default for Recipe {
                     min: Some(0.5),
                     max: Some(4.0),
                     step: Some(0.25),
+                    group: None,
                 },
                 Param {
                     name: "padding".into(),
@@ -758,6 +767,7 @@ impl Default for Recipe {
                     min: Some(0.0),
                     max: Some(6.0),
                     step: Some(0.5),
+                    group: None,
                 },
             ]),
             style: Style {

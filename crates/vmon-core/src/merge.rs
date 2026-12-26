@@ -98,7 +98,7 @@ fn json<T: serde::Serialize>(v: &T) -> Value {
 }
 
 fn param_json(p: &Param) -> Value {
-    serde_json::json!({ "value": json(&p.value), "min": p.min, "max": p.max, "step": p.step })
+    serde_json::json!({ "value": json(&p.value), "min": p.min, "max": p.max, "step": p.step, "group": p.group })
 }
 
 fn entity_text(e: &Entity) -> String {

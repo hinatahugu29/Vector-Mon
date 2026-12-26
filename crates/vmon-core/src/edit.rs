@@ -466,7 +466,7 @@ pub fn promote_to_param(recipe: &mut Recipe, entity: usize, key: &str, step: f64
     };
     let name = suggest_param_name(recipe, &e.id, key);
     let (min, max, step) = suggest_param_range(recipe, v, step);
-    recipe.parameters.0.push(Param { name: name.clone(), value: Num::lit(v), min, max, step });
+    recipe.parameters.0.push(Param { name: name.clone(), value: Num::lit(v), min, max, step, group: None });
     recipe.entities[entity].set_field(key, Num::Expr(format!("${name}")));
     Some(name)
 }
@@ -479,7 +479,7 @@ pub fn create_missing_param(recipe: &mut Recipe, n: &Num, value: f64, step: f64)
         return None;
     }
     let (min, max, step) = suggest_param_range(recipe, value, step);
-    recipe.parameters.0.push(Param { name: name.to_string(), value: Num::lit(value), min, max, step });
+    recipe.parameters.0.push(Param { name: name.to_string(), value: Num::lit(value), min, max, step, group: None });
     Some(name.to_string())
 }
 

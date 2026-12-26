@@ -74,3 +74,20 @@ fn merge_selected_only() {
     assert_eq!(r.parameters, o.parameters);
     assert!(r.constraints.is_empty());
 }
+
+#[test]
+fn param_group_round_trip_and_diff() {
+    let r = recipe(r#""pad": 2, "tab_w": { "value": 7, "group": "タブ" }, "tab_h": { "value": 3, "min": 1, "group": "タブ" }"#, "", "");
+    assert_eq!(r.parameters.get("pad").unwrap().group, None);
+    assert_eq!(r.parameters.get("tab_w").unwrap().group.as_deref(), Some("タブ"));
+    let json = r.to_json_pretty();
+    assert!(json.contains(r#""pad": 2"#), "見出しのないものは今までどおり数だけ: {json}");
+    assert!(json.contains(r#""group": "タブ""#));
+    assert_eq!(Recipe::from_json_str(&json).unwrap().parameters, r.parameters);
+    // 見出しだけの変更も違いとして出る
+    let mut n = r.clone();
+    n.parameters.get_mut("pad").unwrap().group = Some("余白".into());
+    let d = diff(&r, &n);
+    assert_eq!(d.len(), 1);
+    assert!(d[0].summary.contains("group"), "{}", d[0].summary);
+}
