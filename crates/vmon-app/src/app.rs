@@ -15,7 +15,7 @@ use crate::APP_TITLE;
 use crate::canvas::{CanvasState, show_canvas};
 use crate::panels;
 use crate::storage::{self, Settings};
-use crate::widgets::{COLOR_BAD, COLOR_OK, setup_style};
+use crate::widgets::{COLOR_BAD, COLOR_DIM, COLOR_OK, COLOR_WARN, setup_style};
 
 pub const GUIDE: &str = include_str!("../../../docs/recipe-guide.md");
 
@@ -80,6 +80,8 @@ pub struct VectorMonApp {
     pub canvas: CanvasState,
     pub settings: Settings,
     pub json: JsonWindow,
+    /// 貼り付けたレシピの取り込み（違いを見て選ぶ）。
+    pub review: Option<Review>,
     pub status: Option<(bool, String, Instant)>,
     pub preview: panels::PreviewCache,
     autosave_due: Option<Instant>,
@@ -120,6 +122,7 @@ impl VectorMonApp {
             canvas: CanvasState::default(),
             settings,
             json: JsonWindow::default(),
+            review: None,
             status: None,
             preview: panels::PreviewCache::default(),
             autosave_due: None,
@@ -418,9 +421,34 @@ impl VectorMonApp {
         let text = arboard::Clipboard::new().and_then(|mut c| c.get_text());
         match text {
             Ok(t) => {
-                self.apply_text(&t);
+                self.review_text(&t);
             }
             Err(e) => self.set_status(false, format!("クリップボードを読めません: {e}")),
+        }
+    }
+
+    /// テキスト（AI の返答など）からレシピを読み、今のレシピとの違いを「取り込み」の窓で見せる。
+    /// 今のレシピに図形がなければ、そのまま置き換える。
+    pub fn review_text(&mut self, text: &str) -> bool {
+        match Recipe::from_ai_text(text) {
+            Ok(r) => {
+                if self.recipe.entities.is_empty() {
+                    return self.apply_text(text);
+                }
+                let changes = vmon_core::merge::diff(&self.recipe, &r);
+                if changes.is_empty() {
+                    self.set_status(true, "今のレシピと違いはありません");
+                } else {
+                    let n = changes.len();
+                    self.review = Some(Review { accept: vec![true; n], changes, new: r });
+                    self.set_status(true, format!("違いが {n} か所あります。取り込む変更を選んでください"));
+                }
+                true
+            }
+            Err(e) => {
+                self.set_status(false, e);
+                false
+            }
         }
     }
 
@@ -641,7 +669,7 @@ impl VectorMonApp {
                     ui.close();
                     self.copy_json(ctx);
                 }
-                if ui.button("クリップボードのレシピを貼り付け").clicked() {
+                if ui.button("クリップボードのレシピを貼り付け（違いを見て取り込む）").clicked() {
                     ui.close();
                     self.paste_recipe();
                 }
@@ -674,11 +702,9 @@ impl VectorMonApp {
                     ui.close();
                     self.copy_json(ctx);
                 }
-                if ui.button("AI の返答を貼り付けて適用...").clicked() {
+                if ui.button("AI の返答を貼り付けて取り込む...").on_hover_text("クリップボードの返答（説明文やコードブロックが混ざっていても可）を読み、今のレシピとの違いを見て選んで取り込みます").clicked() {
                     ui.close();
-                    self.json.open = true;
-                    self.json.text.clear();
-                    self.json.message = None;
+                    self.paste_recipe();
                 }
             });
 
@@ -738,7 +764,7 @@ impl VectorMonApp {
                     if ui.button("今のレシピを表示").clicked() {
                         reload = true;
                     }
-                    if ui.button("クリップボードから貼り付けて適用").clicked() {
+                    if ui.button("クリップボードから貼り付け（違いを見て取り込む）").clicked() {
                         paste = true;
                     }
                     if ui.button("コピー").clicked() {
@@ -765,8 +791,11 @@ impl VectorMonApp {
         if paste {
             match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
                 Ok(t) => {
-                    self.json.text = t;
-                    apply = true;
+                    if self.review_text(&t) && self.review.is_some() {
+                        self.json.message = Some((true, "違いを「AI の返答を取り込む」の窓に出しました".into()));
+                    } else if self.review.is_none() {
+                        self.json.text = self.recipe.to_json_pretty();
+                    }
                 }
                 Err(e) => self.json.message = Some((false, format!("クリップボードを読めません: {e}"))),
             }
@@ -889,6 +918,7 @@ impl eframe::App for VectorMonApp {
             .frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(40, 44, 54)))
             .show(ui, |ui| show_canvas(self, ui));
         self.json_window(&ctx);
+        self.review_window(&ctx);
         self.ai_request_window(&ctx);
     }
 }
@@ -917,7 +947,7 @@ impl VectorMonApp {
                         copy = true;
                     }
                     ui.label(
-                        egui::RichText::new("チャット AI に貼り付け、返ってきた JSON は「AI → AI の返答を貼り付けて適用」で取り込めます")
+                        egui::RichText::new("チャット AI に貼り付け、返ってきた答えは「AI → AI の返答を貼り付けて取り込む」で、違いを見ながら取り込めます")
                             .color(crate::widgets::COLOR_DIM)
                             .small(),
                     );
@@ -932,5 +962,93 @@ impl VectorMonApp {
             self.set_status(true, "修正依頼文をコピーしました。チャット AI に貼り付けてください");
         }
         self.ai_window.0 = open;
+    }
+}
+
+/// 貼り付けたレシピの取り込み待ち。
+pub struct Review {
+    pub new: Recipe,
+    pub changes: Vec<vmon_core::merge::Change>,
+    pub accept: Vec<bool>,
+}
+
+impl VectorMonApp {
+    fn review_window(&mut self, ctx: &egui::Context) {
+        let Some(rv) = self.review.as_mut() else { return };
+        let mut open = true;
+        let mut action: Option<&str> = None;
+        egui::Window::new("AI の返答を取り込む")
+            .open(&mut open)
+            .default_size([560.0, 480.0])
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.label("今のレシピとの違いです。取り込む変更に印を付けてください（取り込んだあとも元に戻すで取り消せます）。");
+                ui.horizontal(|ui| {
+                    if ui.small_button("全部選ぶ").clicked() {
+                        rv.accept.iter_mut().for_each(|a| *a = true);
+                    }
+                    if ui.small_button("全部外す").clicked() {
+                        rv.accept.iter_mut().for_each(|a| *a = false);
+                    }
+                    let n = rv.accept.iter().filter(|a| **a).count();
+                    ui.label(RichText::new(format!("{n} / {} を選択", rv.accept.len())).color(COLOR_DIM));
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                    egui::Grid::new("review_grid").num_columns(3).striped(true).show(ui, |ui| {
+                        for (c, a) in rv.changes.iter().zip(rv.accept.iter_mut()) {
+                            let col = match c.kind {
+                                vmon_core::merge::ChangeKind::Added => COLOR_OK,
+                                vmon_core::merge::ChangeKind::Removed => COLOR_BAD,
+                                vmon_core::merge::ChangeKind::Changed => COLOR_WARN,
+                            };
+                            ui.checkbox(a, "");
+                            let head = if c.key.is_empty() { c.section.label().to_string() } else { format!("{} {}", c.section.label(), c.key) };
+                            ui.horizontal(|ui| {
+                                ui.colored_label(col, c.kind.label());
+                                ui.label(RichText::new(head).strong());
+                            });
+                            ui.label(RichText::new(&c.summary).monospace().small());
+                            ui.end_row();
+                        }
+                    });
+                });
+                ui.label(RichText::new("拘束とモディファイアは一覧ごと置き換えます。削除した図形を参照している拘束は、取り込んだあと診断に出ます。").color(COLOR_DIM).small());
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new("選んだ変更を取り込む").strong()).clicked() {
+                        action = Some("merge");
+                    }
+                    if ui.button("全部置き換える").clicked() {
+                        action = Some("replace");
+                    }
+                    if ui.button("やめる").clicked() {
+                        action = Some("cancel");
+                    }
+                });
+            });
+        if !open {
+            action = Some("cancel");
+        }
+        match action {
+            Some("merge") => {
+                let rv = self.review.take().unwrap();
+                let n = rv.accept.iter().filter(|a| **a).count();
+                let merged = vmon_core::merge::merge(&self.recipe, &rv.new, &rv.changes, &rv.accept);
+                self.edit(None, |r| *r = merged);
+                self.selected = self.selected.filter(|s| *s < self.recipe.entities.len());
+                self.selected2 = None;
+                let errs = self.ev.error_count();
+                self.set_status(errs == 0, format!("{n} か所の変更を取り込みました{}", if errs > 0 { format!("（エラー {errs} 件。診断を確認してください）") } else { String::new() }));
+            }
+            Some("replace") => {
+                let rv = self.review.take().unwrap();
+                self.replace_recipe(rv.new);
+                self.set_status(true, "レシピを置き換えました");
+            }
+            Some(_) => {
+                self.review = None;
+            }
+            None => {}
+        }
     }
 }
