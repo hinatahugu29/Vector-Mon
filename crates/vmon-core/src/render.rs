@@ -1,10 +1,11 @@
 //! tiny-skia によるラスタライズ。キャンバス表示・実寸プレビュー・PNG 書き出しが同じ経路を通る。
 
 use tiny_skia::{
+    Mask,
     FillRule, LineCap, LineJoin, Paint as SkPaint, Path, PathBuilder, Pixmap, Stroke, Transform,
 };
 
-use crate::eval::{Cap, Evaluation, Join, ResolvedStyle};
+use crate::eval::{BoolOp, Cap, Cut, CutShape, Evaluation, Join, ResolvedStyle, SceneItem};
 use crate::geom::{Affine, Geom, arc_to_cubics, clamp_radius, norm_rect, normalized_sweep, p};
 
 #[derive(Debug, Clone, Copy)]
@@ -148,6 +149,70 @@ fn sk_stroke(s: &ResolvedStyle) -> Stroke {
     }
 }
 
+
+/// 型の 1 図形の「覆う範囲」を作る線の太さ: 描かれる線の太さ ＋ すき間 × 2。
+pub fn cut_stroke_width(s: &CutShape, gap: f64) -> f64 {
+    let painted = if s.style.stroke != crate::eval::Paint::None { s.style.width.max(0.0) } else { 0.0 };
+    painted + 2.0 * gap.max(0.0)
+}
+
+/// 型の範囲を作る線の設定。描かれる線がなくすき間だけのときは、丸い角・端で外側へ広げる。
+pub fn cut_style(s: &CutShape, gap: f64) -> ResolvedStyle {
+    let mut st = s.style;
+    let painted = s.style.stroke != crate::eval::Paint::None && s.style.width > 0.0;
+    st.width = cut_stroke_width(s, gap);
+    if !painted {
+        st.cap = Cap::Round;
+        st.join = Join::Round;
+    }
+    st
+}
+
+fn scale_of(a: Affine) -> f32 {
+    let [a, b, c, d, ..] = a.0;
+    ((a * d - b * c).abs().sqrt()).max(1e-6) as f32
+}
+
+/// 型の範囲（閉じた図形は内側、線は描かれる太さ、さらに gap だけ外側）を mask に塗る。
+fn fill_cut_area(mask: &mut Mask, cut: &Cut, extra: Affine, view: Affine) {
+    for s in &cut.shapes {
+        let Some(path) = geom_path(&s.geom) else { continue };
+        let world = s.transform.then(extra);
+        let t = to_transform(world.then(view));
+        if s.geom.is_closed() {
+            mask.fill_path(&path, FillRule::Winding, true, t);
+        }
+        let st = cut_style(s, cut.gap);
+        if st.width > 0.0
+            && let Some(sp) = path.stroke(&sk_stroke(&st), scale_of(world.then(view)))
+        {
+            mask.fill_path(&sp, FillRule::Winding, true, t);
+        }
+    }
+}
+
+/// 図形に掛かる切り抜きをまとめた mask（掛かっていなければ None）。
+fn item_mask(ev: &Evaluation, item: &SceneItem, view: Affine, w: u32, h: u32) -> Option<Mask> {
+    let mut combined: Option<Mask> = None;
+    for cr in &item.cuts {
+        let cut = ev.cuts.get(cr.cut)?;
+        let mut m = Mask::new(w, h)?;
+        fill_cut_area(&mut m, cut, cr.transform, view);
+        if cut.op == BoolOp::Subtract {
+            m.invert();
+        }
+        combined = Some(match combined {
+            None => m,
+            Some(mut c) => {
+                for (a, b) in c.data_mut().iter_mut().zip(m.data()) {
+                    *a = ((*a as u16 * *b as u16 + 127) / 255) as u8;
+                }
+                c
+            }
+        });
+    }
+    combined
+}
 /// 評価結果を pixmap へ描く。`view` はワールド（アイコン座標）→ ピクセルの変換。
 pub fn draw_into(pixmap: &mut Pixmap, ev: &Evaluation, view: Affine, opts: &RenderOptions) {
     if let Some(bg) = opts.background {
@@ -163,20 +228,21 @@ pub fn draw_into(pixmap: &mut Pixmap, ev: &Evaluation, view: Affine, opts: &Rend
         }
     }
     for item in &ev.scene {
-        if item.construction {
+        if item.construction || item.cutter {
             continue;
         }
         let Some(path) = geom_path(&item.geom) else {
             continue;
         };
         let t = to_transform(item.transform.then(view));
+        let mask = item_mask(ev, item, view, pixmap.width(), pixmap.height());
         if let Some(fill) = item.style.fill.resolve(opts.foreground) {
-            pixmap.fill_path(&path, &sk_paint(fill), FillRule::Winding, t, None);
+            pixmap.fill_path(&path, &sk_paint(fill), FillRule::Winding, t, mask.as_ref());
         }
         if let Some(stroke) = item.style.stroke.resolve(opts.foreground)
             && item.style.width > 0.0
         {
-            pixmap.stroke_path(&path, &sk_paint(stroke), &sk_stroke(&item.style), t, None);
+            pixmap.stroke_path(&path, &sk_paint(stroke), &sk_stroke(&item.style), t, mask.as_ref());
         }
     }
 }

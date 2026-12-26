@@ -509,7 +509,7 @@ pub struct Constraint {
 }
 
 /// モディファイアの種類（MVP で生成できるもの）。
-pub const MODIFIER_KINDS: &[&str] = &["mirror", "rotate_array"];
+pub const MODIFIER_KINDS: &[&str] = &["mirror", "rotate_array", "subtract", "intersect"];
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Modifier {
@@ -533,6 +533,15 @@ pub struct Modifier {
     /// rotate_array の 1 個ごとの角度（度）。省略時は 360 / count。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<Num>,
+    /// subtract / intersect で使う「型」の図形 id（ここに挙げた図形の覆う範囲で切る）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cutters: Vec<String>,
+    /// subtract / intersect: 型の範囲を外側へ広げる量（すき間）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<Num>,
+    /// subtract / intersect: true なら型の図形も描く（既定は描かない）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<bool>,
 }
 
 pub const RECIPE_FORMAT: &str = "vector-mon/recipe";
@@ -706,7 +715,7 @@ impl Recipe {
             }
         }
         for m in &mut self.modifiers {
-            for n in [m.at.as_mut(), m.count.as_mut(), m.cx.as_mut(), m.cy.as_mut(), m.step.as_mut()]
+            for n in [m.at.as_mut(), m.count.as_mut(), m.cx.as_mut(), m.cy.as_mut(), m.step.as_mut(), m.gap.as_mut()]
                 .into_iter()
                 .flatten()
             {
@@ -751,6 +760,12 @@ impl Recipe {
         }
         for m in &mut self.modifiers {
             for id in &mut m.entities {
+                if id == old {
+                    *id = new.to_string();
+                    count += 1;
+                }
+            }
+            for id in &mut m.cutters {
                 if id == old {
                     *id = new.to_string();
                     count += 1;

@@ -150,6 +150,46 @@ pub struct SceneItem {
     pub construction: bool,
     /// モディファイアが作った複製なら true（キャンバス上では直接は編集しない）。
     pub copy: bool,
+    /// 掛かっている切り抜き（subtract / intersect）。
+    pub cuts: Vec<CutRef>,
+    /// 切り抜きの型として使われ、描かれない図形なら true（keep: true のときは false）。
+    pub cutter: bool,
+}
+
+/// 切り抜きの種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoolOp {
+    /// 型の範囲を取り除く。
+    Subtract,
+    /// 型の範囲だけを残す。
+    Intersect,
+}
+
+/// 型（カッター）を構成する 1 つの図形。
+#[derive(Debug, Clone)]
+pub struct CutShape {
+    pub geom: Geom,
+    pub transform: Affine,
+    pub style: ResolvedStyle,
+}
+
+/// subtract / intersect モディファイア 1 つ分の切り抜き。
+#[derive(Debug, Clone)]
+pub struct Cut {
+    pub op: BoolOp,
+    pub shapes: Vec<CutShape>,
+    /// 型の範囲を外側へ広げる量。
+    pub gap: f64,
+    /// 元のモディファイアの番号。
+    pub modifier: usize,
+}
+
+/// 図形に掛かる切り抜きの参照。`transform` は切り抜きの後で図形に掛かった変換（ミラーなど）で、
+/// 型にも同じだけ掛ける（ミラーした図形には、ミラーした型が当たる）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CutRef {
+    pub cut: usize,
+    pub transform: Affine,
 }
 
 #[derive(Debug, Clone)]
@@ -162,6 +202,8 @@ pub struct Evaluation {
     pub params: Vec<(String, Result<f64, String>)>,
     pub entities: Vec<Result<EntityEval, String>>,
     pub scene: Vec<SceneItem>,
+    /// 切り抜き（SceneItem::cuts から参照される）。
+    pub cuts: Vec<Cut>,
     pub constraints: Vec<ConstraintStatus>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -594,11 +636,14 @@ pub fn evaluate(recipe: &Recipe) -> Evaluation {
                 style: ev.style,
                 construction: e.construction,
                 copy: false,
+                cuts: Vec::new(),
+                cutter: false,
             });
         }
     }
 
     // モディファイア（変換付きの複製を足す。後のモディファイアは前の複製も対象にする）
+    let mut cuts: Vec<Cut> = Vec::new();
     for (mi, m) in recipe.modifiers.iter().enumerate() {
         let place = format!("modifiers[{mi}]");
         if !MODIFIER_KINDS.contains(&m.kind.as_str()) {
@@ -626,6 +671,7 @@ pub fn evaluate(recipe: &Recipe) -> Evaluation {
                 }),
             }
         }
+        let cutter_idx: Vec<Option<usize>> = m.cutters.iter().map(|id| ctx.entity_index(id)).collect();
         let mut num = |n: &Option<Num>, default: f64, key: &str, diags: &mut Vec<Diagnostic>| match n {
             None => default,
             Some(n) => match ctx.eval_num(n, true) {
@@ -640,6 +686,71 @@ pub fn evaluate(recipe: &Recipe) -> Evaluation {
                 }
             },
         };
+        if m.kind == "subtract" || m.kind == "intersect" {
+            let op = if m.kind == "subtract" { BoolOp::Subtract } else { BoolOp::Intersect };
+            let mut cutter_set = HashSet::new();
+            for (id, ix) in m.cutters.iter().zip(&cutter_idx) {
+                match *ix {
+                    Some(i) => {
+                        cutter_set.insert(i);
+                    }
+                    None => diags.push(Diagnostic {
+                        level: Level::Error,
+                        place: format!("{place}.cutters"),
+                        message: format!("型の図形「{id}」がありません"),
+                    }),
+                }
+            }
+            if m.entities.is_empty() || m.cutters.is_empty() {
+                diags.push(Diagnostic {
+                    level: Level::Error,
+                    place: place.clone(),
+                    message: format!("{} には entities（切られる図形）と cutters（型の図形）の両方が要ります", m.kind),
+                });
+                continue;
+            }
+            if let Some(i) = targets.iter().find(|i| cutter_set.contains(i)) {
+                diags.push(Diagnostic {
+                    level: Level::Error,
+                    place: place.clone(),
+                    message: format!("図形「{}」が entities と cutters の両方にあります。適用していません", recipe.entities[*i].id),
+                });
+                continue;
+            }
+            let mut gap = num(&m.gap, 0.0, "gap", &mut diags);
+            if gap < 0.0 {
+                diags.push(Diagnostic {
+                    level: Level::Warning,
+                    place: format!("{place}.gap"),
+                    message: "gap は 0 以上です。0 として扱います".into(),
+                });
+                gap = 0.0;
+            }
+            let shapes: Vec<CutShape> = scene
+                .iter()
+                .filter(|it| cutter_set.contains(&it.entity))
+                .map(|it| CutShape { geom: it.geom.clone(), transform: it.transform, style: it.style })
+                .collect();
+            if shapes.is_empty() {
+                diags.push(Diagnostic {
+                    level: Level::Warning,
+                    place: place.clone(),
+                    message: "型の図形が評価できないか非表示のため、切り抜きは何もしません".into(),
+                });
+            }
+            let idx = cuts.len();
+            cuts.push(Cut { op, shapes, gap, modifier: mi });
+            let keep = m.keep.unwrap_or(false);
+            for it in scene.iter_mut() {
+                if targets.contains(&it.entity) {
+                    it.cuts.push(CutRef { cut: idx, transform: Affine::IDENTITY });
+                }
+                if !keep && cutter_set.contains(&it.entity) {
+                    it.cutter = true;
+                }
+            }
+            continue;
+        }
         let transforms: Vec<Affine> = if m.kind == "mirror" {
             let axis = m.axis.as_deref().unwrap_or("vertical");
             match axis {
@@ -687,6 +798,11 @@ pub fn evaluate(recipe: &Recipe) -> Evaluation {
                 scene.push(SceneItem {
                     transform: s.transform.then(t),
                     copy: true,
+                    cuts: s
+                        .cuts
+                        .iter()
+                        .map(|c| CutRef { cut: c.cut, transform: c.transform.then(t) })
+                        .collect(),
                     ..s.clone()
                 });
             }
@@ -709,6 +825,7 @@ pub fn evaluate(recipe: &Recipe) -> Evaluation {
         params,
         entities,
         scene,
+        cuts,
         constraints,
         diagnostics: diags,
     }

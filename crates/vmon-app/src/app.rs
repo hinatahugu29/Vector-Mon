@@ -84,6 +84,7 @@ pub struct VectorMonApp {
     last_title: String,
     pub new_param_name: String,
     pub new_kind: String,
+    pub new_mod_kind: String,
     pub new_constraint: vmon_core::recipe::Constraint,
 }
 
@@ -113,6 +114,7 @@ impl VectorMonApp {
             last_title: String::new(),
             new_param_name: String::new(),
             new_kind: "circle".into(),
+            new_mod_kind: "subtract".into(),
             new_constraint: vmon_core::recipe::Constraint {
                 kind: "horizontal".into(),
                 enabled: true,

@@ -265,7 +265,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     let selected = app.selected;
     for item in &app.ev.scene {
         let is_sel = Some(item.entity) == selected;
-        if !(item.construction && app.settings.show_construction) && !is_sel {
+        if !(item.construction && app.settings.show_construction) && !item.cutter && !is_sel {
             continue;
         }
         for (pts, closed) in item.geom.flatten(tol) {
@@ -276,6 +276,10 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             if is_sel {
                 let col = if item.copy { ACCENT.gamma_multiply(0.45) } else { ACCENT };
                 painter.add(Shape::line(sp, Stroke::new(1.5, col)));
+            } else if item.cutter {
+                // 切り抜きの型（描かれない）は桃色の破線
+                let col = Color32::from_rgb(244, 114, 182);
+                painter.extend(Shape::dashed_line(&sp, Stroke::new(1.0, col), 3.0, 3.0));
             } else {
                 let col = Color32::from_rgb(45, 212, 191);
                 painter.extend(Shape::dashed_line(&sp, Stroke::new(1.0, col), 5.0, 4.0));

@@ -187,6 +187,11 @@ impl Geom {
     }
 
     /// 輪郭を折れ線へ近似する（表示・当たり判定用）。`tol` は許容誤差（ワールド単位）。
+    /// 内側を持つ図形か（円・矩形・閉じた折れ線）。
+    pub fn is_closed(&self) -> bool {
+        matches!(self, Geom::Circle { .. } | Geom::Rect { .. } | Geom::Polyline { closed: true, .. })
+    }
+
     pub fn flatten(&self, tol: f64) -> Vec<(Vec<P>, bool)> {
         match self {
             Geom::Line { a, b } => vec![(vec![*a, *b], false)],

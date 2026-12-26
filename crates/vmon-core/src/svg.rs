@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use crate::eval::{Evaluation, Paint, ResolvedStyle};
+use crate::eval::{BoolOp, CutRef, Evaluation, Paint, ResolvedStyle};
 use crate::geom::{Affine, Geom, norm_rect, clamp_radius, normalized_sweep};
 use crate::recipe::fmt_num;
 
@@ -124,6 +124,55 @@ fn element(g: &Geom) -> Option<String> {
     })
 }
 
+
+/// 切り抜き 1 つ分（型 × その後に掛かった変換）の `<mask>` を書く。
+fn write_mask(out: &mut String, ev: &Evaluation, id: &str, cr: &CutRef) {
+    let Some(cut) = ev.cuts.get(cr.cut) else { return };
+    let (w, h) = (ev.width, ev.height);
+    let _ = writeln!(
+        out,
+        r#"    <mask id="{id}" maskUnits="userSpaceOnUse" x="{}" y="{}" width="{}" height="{}">"#,
+        n(-w),
+        n(-h),
+        n(3.0 * w),
+        n(3.0 * h)
+    );
+    let ink = match cut.op {
+        BoolOp::Subtract => {
+            let _ = writeln!(
+                out,
+                r#"      <rect x="{}" y="{}" width="{}" height="{}" fill="white" stroke="none"/>"#,
+                n(-w),
+                n(-h),
+                n(3.0 * w),
+                n(3.0 * h)
+            );
+            "black"
+        }
+        BoolOp::Intersect => "white",
+    };
+    for s in &cut.shapes {
+        let Some(el) = element(&s.geom) else { continue };
+        let st = crate::render::cut_style(s, cut.gap);
+        let fill = if s.geom.is_closed() { ink } else { "none" };
+        let stroke = if st.width > 0.0 {
+            format!(
+                r#" stroke="{ink}" stroke-width="{}" stroke-linecap="{}" stroke-linejoin="{}""#,
+                n(st.width),
+                st.cap.as_str(),
+                st.join.as_str()
+            )
+        } else {
+            r#" stroke="none""#.to_string()
+        };
+        let _ = writeln!(
+            out,
+            r#"      {el} fill="{fill}"{stroke}{}/>"#,
+            transform_attr(&s.transform.then(cr.transform))
+        );
+    }
+    out.push_str("    </mask>\n");
+}
 /// SVG 文字列を作る。作図補助線は含めない。
 pub fn to_svg(ev: &Evaluation, title: &str) -> String {
     let base = &ev.default_style;
@@ -155,16 +204,36 @@ pub fn to_svg(ev: &Evaluation, title: &str) -> String {
             paint_str(Paint::Rgba(bg))
         );
     }
+    // 切り抜きの mask（型 × 変換ごとに 1 つ）
+    let mut masks: Vec<CutRef> = Vec::new();
+    for item in ev.scene.iter().filter(|it| !it.construction && !it.cutter) {
+        for cr in &item.cuts {
+            if !masks.contains(cr) {
+                masks.push(*cr);
+            }
+        }
+    }
+    let mask_id = |cr: &CutRef| format!("vmon-cut-{}", masks.iter().position(|m| m == cr).unwrap_or(0));
+    if !masks.is_empty() {
+        out.push_str("  <defs>\n");
+        for cr in &masks {
+            write_mask(&mut out, ev, &mask_id(cr), cr);
+        }
+        out.push_str("  </defs>\n");
+    }
     for item in &ev.scene {
-        if item.construction {
+        if item.construction || item.cutter {
             continue;
         }
         let Some(el) = element(&item.geom) else {
             continue;
         };
+        // mask は変換の外側の <g> に付ける（mask の座標をキャンバス座標のままにするため）
+        let open: String = item.cuts.iter().map(|cr| format!(r#"<g mask="url(#{})">"#, mask_id(cr))).collect();
+        let close = "</g>".repeat(item.cuts.len());
         let _ = writeln!(
             out,
-            "  {el}{}{}/>",
+            "  {open}{el}{}{}/>{close}",
             style_attrs(&item.style, base),
             transform_attr(&item.transform)
         );
