@@ -1,0 +1,13 @@
+[package]
+name = "vmon-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "vector-mon-cli"
+path = "src/main.rs"
+
+[dependencies]
+vmon-core = { path = "../vmon-core" }

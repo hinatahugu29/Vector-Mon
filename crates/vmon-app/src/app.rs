@@ -1,0 +1,676 @@
+//! アプリの状態と操作。レシピが正本で、変更のたびに評価し直す。
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, RichText};
+use vmon_core::recipe::Recipe;
+use vmon_core::render::{RenderOptions, png_bytes};
+use vmon_core::samples::SAMPLES;
+use vmon_core::solve::solve;
+use vmon_core::svg::to_svg;
+use vmon_core::{Evaluation, evaluate, write_atomic};
+
+use crate::APP_TITLE;
+use crate::canvas::{CanvasState, show_canvas};
+use crate::panels;
+use crate::storage::{self, Settings};
+use crate::widgets::{COLOR_BAD, COLOR_OK, setup_style};
+
+pub const GUIDE: &str = include_str!("../../../docs/recipe-guide.md");
+
+/// スナップ刻みの選択肢（0 はなし）。
+pub const SNAP_STEPS: &[f64] = &[0.0, 0.25, 0.5, 1.0];
+
+/// 前景色（currentColor）を明背景・暗背景で使い分ける。
+pub const FG_ON_LIGHT: [u8; 4] = [17, 24, 39, 255];
+pub const FG_ON_DARK: [u8; 4] = [243, 244, 246, 255];
+pub const BG_LIGHT: [u8; 4] = [255, 255, 255, 255];
+pub const BG_DARK: [u8; 4] = [17, 24, 39, 255];
+
+/// スナップショット式の Undo / Redo（レシピは小さいので全体を持つ）。
+#[derive(Default)]
+pub struct History {
+    undo: Vec<Recipe>,
+    redo: Vec<Recipe>,
+}
+
+impl History {
+    const MAX: usize = 200;
+    fn push(&mut self, r: Recipe) {
+        if self.undo.last() == Some(&r) {
+            return;
+        }
+        self.undo.push(r);
+        if self.undo.len() > Self::MAX {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+}
+
+#[derive(Default)]
+pub struct JsonWindow {
+    pub open: bool,
+    pub text: String,
+    pub message: Option<(bool, String)>,
+}
+
+pub struct VectorMonApp {
+    pub recipe: Recipe,
+    pub ev: Evaluation,
+    /// レシピが変わるたびに増える（テクスチャの作り直し判定用）。
+    pub rev: u64,
+    pub history: History,
+    /// 連続操作（ドラッグ・スライダー）を 1 回の Undo にまとめるためのキー。
+    edit_key: Option<String>,
+    pub path: Option<PathBuf>,
+    pub dirty: bool,
+    pub selected: Option<usize>,
+    pub canvas: CanvasState,
+    pub settings: Settings,
+    pub json: JsonWindow,
+    pub status: Option<(bool, String, Instant)>,
+    pub preview: panels::PreviewCache,
+    autosave_due: Option<Instant>,
+    last_title: String,
+    pub new_param_name: String,
+    pub new_kind: String,
+    pub new_constraint: vmon_core::recipe::Constraint,
+}
+
+impl VectorMonApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
+        setup_style(&cc.egui_ctx);
+        let settings = Settings::load();
+        let recipe = storage::load_autosave()
+            .unwrap_or_else(|| Recipe::from_json_str(SAMPLES[0].1).unwrap_or_default());
+        let ev = evaluate(&recipe);
+        let mut app = Self {
+            recipe,
+            ev,
+            rev: 1,
+            history: History::default(),
+            edit_key: None,
+            path: None,
+            dirty: false,
+            selected: None,
+            canvas: CanvasState::default(),
+            settings,
+            json: JsonWindow::default(),
+            status: None,
+            preview: panels::PreviewCache::default(),
+            autosave_due: None,
+            last_title: String::new(),
+            new_param_name: String::new(),
+            new_kind: "circle".into(),
+            new_constraint: vmon_core::recipe::Constraint {
+                kind: "horizontal".into(),
+                enabled: true,
+                ..Default::default()
+            },
+        };
+        if let Some(p) = initial {
+            app.open_path(p);
+        }
+        app
+    }
+
+    pub fn set_status(&mut self, ok: bool, msg: impl Into<String>) {
+        self.status = Some((ok, msg.into(), Instant::now()));
+    }
+
+    fn reevaluate(&mut self) {
+        self.ev = evaluate(&self.recipe);
+        self.rev += 1;
+        if let Some(s) = self.selected
+            && s >= self.recipe.entities.len()
+        {
+            self.selected = None;
+        }
+    }
+
+    /// レシピを変更する。`key` が同じ連続操作は 1 回の Undo にまとめる。
+    pub fn edit(&mut self, key: Option<&str>, f: impl FnOnce(&mut Recipe)) -> bool {
+        let before = self.recipe.clone();
+        f(&mut self.recipe);
+        if self.recipe == before {
+            return false;
+        }
+        let same = key.is_some() && key.map(str::to_string) == self.edit_key;
+        if !same {
+            self.history.push(before);
+        }
+        self.edit_key = key.map(str::to_string);
+        self.dirty = true;
+        self.autosave_due = Some(Instant::now() + Duration::from_secs(2));
+        self.reevaluate();
+        true
+    }
+
+    /// 連続操作の区切り（マウスを離したとき）。
+    pub fn end_edit_group(&mut self) {
+        self.edit_key = None;
+    }
+
+    /// レシピを丸ごと置き換える（Undo 可能）。
+    pub fn replace_recipe(&mut self, r: Recipe) {
+        self.edit(None, |cur| *cur = r);
+        self.selected = None;
+        self.canvas.drag = None;
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(prev) = self.history.undo.pop() {
+            let cur = std::mem::replace(&mut self.recipe, prev);
+            self.history.redo.push(cur);
+            self.after_history();
+        }
+    }
+    pub fn redo(&mut self) {
+        if let Some(next) = self.history.redo.pop() {
+            let cur = std::mem::replace(&mut self.recipe, next);
+            self.history.undo.push(cur);
+            self.after_history();
+        }
+    }
+    fn after_history(&mut self) {
+        self.edit_key = None;
+        self.canvas.drag = None;
+        self.dirty = true;
+        self.autosave_due = Some(Instant::now() + Duration::from_secs(2));
+        self.reevaluate();
+    }
+
+    pub fn solve_now(&mut self, pinned: &[(usize, String)]) {
+        let mut r = self.recipe.clone();
+        let rep = solve(&mut r, pinned);
+        if rep.changed.is_empty() {
+            self.set_status(rep.solved, rep.message);
+            return;
+        }
+        let names: Vec<String> = rep
+            .changed
+            .iter()
+            .take(4)
+            .map(|(i, k, _, new)| {
+                format!(
+                    "{}.{k}={}",
+                    self.recipe.entities[*i].id,
+                    vmon_core::recipe::fmt_num(*new)
+                )
+            })
+            .collect();
+        self.edit(None, |cur| *cur = r);
+        self.set_status(true, format!("{}: {}", rep.message, names.join(", ")));
+    }
+
+    // ---- ファイル ----
+
+    pub fn load_sample(&mut self, i: usize) {
+        match Recipe::from_json_str(SAMPLES[i].1) {
+            Ok(r) => {
+                self.replace_recipe(r);
+                self.path = None;
+                self.dirty = false;
+                self.canvas.reset_view();
+                self.set_status(true, format!("サンプル「{}」を開きました", SAMPLES[i].0));
+            }
+            Err(e) => self.set_status(false, e),
+        }
+    }
+
+    pub fn open_dialog(&mut self) {
+        if let Some(p) = rfd::FileDialog::new()
+            .add_filter("レシピ JSON", &["json"])
+            .pick_file()
+        {
+            self.open_path(p);
+        }
+    }
+
+    pub fn open_path(&mut self, p: PathBuf) {
+        match std::fs::read_to_string(&p)
+            .map_err(|e| e.to_string())
+            .and_then(|t| Recipe::from_ai_text(&t))
+        {
+            Ok(r) => {
+                self.replace_recipe(r);
+                self.dirty = false;
+                self.set_status(true, format!("{} を開きました", p.display()));
+                self.settings.last_path = Some(p.clone());
+                self.path = Some(p);
+                self.canvas.reset_view();
+            }
+            Err(e) => self.set_status(false, format!("{} を開けません: {e}", p.display())),
+        }
+    }
+
+    pub fn save(&mut self, save_as: bool) {
+        let path = match (&self.path, save_as) {
+            (Some(p), false) => Some(p.clone()),
+            _ => rfd::FileDialog::new()
+                .add_filter("レシピ JSON", &["json"])
+                .set_file_name(format!("{}.json", file_stem(&self.recipe)))
+                .save_file(),
+        };
+        let Some(path) = path else { return };
+        match write_atomic(&path, self.recipe.to_json_pretty().as_bytes()) {
+            Ok(()) => {
+                self.dirty = false;
+                self.set_status(true, format!("{} に保存しました", path.display()));
+                self.settings.last_path = Some(path.clone());
+                self.path = Some(path);
+            }
+            Err(e) => self.set_status(false, format!("保存できません: {e}")),
+        }
+    }
+
+    pub fn export_svg(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("SVG", &["svg"])
+            .set_file_name(format!("{}.svg", file_stem(&self.recipe)))
+            .save_file()
+        {
+            let svg = to_svg(&self.ev, &self.recipe.name);
+            match write_atomic(&path, svg.as_bytes()) {
+                Ok(()) => self.set_status(true, format!("SVG を書き出しました: {}", path.display())),
+                Err(e) => self.set_status(false, format!("SVG を書き出せません: {e}")),
+            }
+        }
+    }
+
+    pub fn export_png(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("PNG", &["png"])
+            .set_file_name(format!("{}.png", file_stem(&self.recipe)))
+            .save_file()
+        {
+            let fg = if self.settings.dark_canvas { FG_ON_DARK } else { FG_ON_LIGHT };
+            let opts = RenderOptions::from_eval(&self.ev, fg);
+            match png_bytes(&self.ev, self.settings.png_size, &opts)
+                .and_then(|b| write_atomic(&path, &b).map_err(|e| e.to_string()))
+            {
+                Ok(()) => self.set_status(
+                    true,
+                    format!("PNG（{} px）を書き出しました: {}", self.settings.png_size, path.display()),
+                ),
+                Err(e) => self.set_status(false, format!("PNG を書き出せません: {e}")),
+            }
+        }
+    }
+
+    pub fn copy_svg(&mut self, ctx: &egui::Context) {
+        ctx.copy_text(to_svg(&self.ev, &self.recipe.name));
+        self.set_status(true, "SVG をクリップボードへコピーしました");
+    }
+
+    pub fn copy_json(&mut self, ctx: &egui::Context) {
+        ctx.copy_text(self.recipe.to_json_pretty());
+        self.set_status(true, "レシピ JSON をクリップボードへコピーしました");
+    }
+
+    pub fn copy_guide(&mut self, ctx: &egui::Context) {
+        ctx.copy_text(GUIDE.to_string());
+        self.set_status(true, "チャット AI 向けの説明書をコピーしました。チャットに貼り付けて使います");
+    }
+
+    pub fn paste_recipe(&mut self) {
+        let text = arboard::Clipboard::new().and_then(|mut c| c.get_text());
+        match text {
+            Ok(t) => {
+                self.apply_text(&t);
+            }
+            Err(e) => self.set_status(false, format!("クリップボードを読めません: {e}")),
+        }
+    }
+
+    /// テキスト（AI の返答など）からレシピを読み込んで置き換える。
+    pub fn apply_text(&mut self, text: &str) -> bool {
+        match Recipe::from_ai_text(text) {
+            Ok(r) => {
+                self.replace_recipe(r);
+                let errs = self.ev.error_count();
+                if errs > 0 {
+                    self.set_status(false, format!("レシピを読み込みました（エラー {errs} 件。左下の診断を確認してください）"));
+                } else {
+                    self.set_status(true, "レシピを読み込みました");
+                }
+                self.canvas.reset_view();
+                true
+            }
+            Err(e) => {
+                self.set_status(false, e);
+                false
+            }
+        }
+    }
+
+    fn flush_autosave(&mut self, force: bool) {
+        if let Some(t) = self.autosave_due
+            && (force || Instant::now() >= t)
+        {
+            storage::save_autosave(&self.recipe);
+            self.autosave_due = None;
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        let typing = ctx.egui_wants_keyboard_input();
+        let (undo, redo, save, open, del, esc) = ctx.input_mut(|i| {
+            let cmd = egui::Modifiers::COMMAND;
+            let cmd_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+            (
+                !typing && i.consume_key(cmd, egui::Key::Z),
+                !typing
+                    && (i.consume_key(cmd, egui::Key::Y) || i.consume_key(cmd_shift, egui::Key::Z)),
+                i.consume_key(cmd, egui::Key::S),
+                i.consume_key(cmd, egui::Key::O),
+                !typing && i.key_pressed(egui::Key::Delete),
+                !typing && i.key_pressed(egui::Key::Escape),
+            )
+        });
+        if undo {
+            self.undo();
+        }
+        if redo {
+            self.redo();
+        }
+        if save {
+            self.save(false);
+        }
+        if open {
+            self.open_dialog();
+        }
+        if del && let Some(i) = self.selected {
+            self.delete_entity(i);
+        }
+        if esc {
+            self.selected = None;
+        }
+    }
+
+    pub fn delete_entity(&mut self, i: usize) {
+        let id = self.recipe.entities[i].id.clone();
+        self.edit(None, |r| {
+            r.entities.remove(i);
+        });
+        self.selected = None;
+        self.set_status(true, format!("図形「{id}」を削除しました（参照していた式や拘束はエラー・未評価になります）"));
+    }
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("ファイル", |ui| {
+                ui.menu_button("サンプルを開く", |ui| {
+                    for (i, (name, _)) in SAMPLES.iter().enumerate() {
+                        if ui.button(*name).clicked() {
+                            ui.close();
+                            self.load_sample(i);
+                        }
+                    }
+                });
+                if ui.button("新規（空のレシピ）").clicked() {
+                    ui.close();
+                    self.replace_recipe(Recipe::default());
+                    self.path = None;
+                    self.dirty = false;
+                }
+                ui.separator();
+                if ui.button("開く...  Ctrl+O").clicked() {
+                    ui.close();
+                    self.open_dialog();
+                }
+                if ui.button("保存  Ctrl+S").clicked() {
+                    ui.close();
+                    self.save(false);
+                }
+                if ui.button("名前を付けて保存...").clicked() {
+                    ui.close();
+                    self.save(true);
+                }
+                ui.separator();
+                if ui.button("SVG を書き出す...").clicked() {
+                    ui.close();
+                    self.export_svg();
+                }
+                if ui.button("PNG を書き出す...").clicked() {
+                    ui.close();
+                    self.export_png();
+                }
+            });
+            ui.menu_button("編集", |ui| {
+                if ui.add_enabled(self.history.can_undo(), egui::Button::new("元に戻す  Ctrl+Z")).clicked() {
+                    ui.close();
+                    self.undo();
+                }
+                if ui.add_enabled(self.history.can_redo(), egui::Button::new("やり直す  Ctrl+Y")).clicked() {
+                    ui.close();
+                    self.redo();
+                }
+                ui.separator();
+                if ui.button("レシピ JSON を編集...").clicked() {
+                    ui.close();
+                    self.open_json_window();
+                }
+                if ui.button("レシピ JSON をコピー").clicked() {
+                    ui.close();
+                    self.copy_json(ctx);
+                }
+                if ui.button("クリップボードのレシピを貼り付け").clicked() {
+                    ui.close();
+                    self.paste_recipe();
+                }
+                ui.separator();
+                if ui.button("拘束を解く").clicked() {
+                    ui.close();
+                    self.solve_now(&[]);
+                }
+            });
+            ui.menu_button("表示", |ui| {
+                ui.checkbox(&mut self.settings.show_grid, "グリッド");
+                ui.checkbox(&mut self.settings.show_construction, "作図補助線");
+                ui.checkbox(&mut self.settings.dark_canvas, "暗い背景で編集");
+                if ui.button("表示をリセット").clicked() {
+                    ui.close();
+                    self.canvas.reset_view();
+                }
+            });
+            ui.menu_button("AI", |ui| {
+                if ui.button("チャット AI 向けの説明書をコピー").clicked() {
+                    ui.close();
+                    self.copy_guide(ctx);
+                }
+                if ui.button("今のレシピをコピー（修正依頼用）").clicked() {
+                    ui.close();
+                    self.copy_json(ctx);
+                }
+                if ui.button("AI の返答を貼り付けて適用...").clicked() {
+                    ui.close();
+                    self.json.open = true;
+                    self.json.text.clear();
+                    self.json.message = None;
+                }
+            });
+
+            ui.separator();
+            if ui.add_enabled(self.history.can_undo(), egui::Button::new("↶")).on_hover_text("元に戻す").clicked() {
+                self.undo();
+            }
+            if ui.add_enabled(self.history.can_redo(), egui::Button::new("↷")).on_hover_text("やり直す").clicked() {
+                self.redo();
+            }
+            ui.separator();
+            ui.label("スナップ");
+            egui::ComboBox::from_id_salt("snap")
+                .width(60.0)
+                .selected_text(snap_label(self.settings.snap))
+                .show_ui(ui, |ui| {
+                    for s in SNAP_STEPS {
+                        ui.selectable_value(&mut self.settings.snap, *s, snap_label(*s));
+                    }
+                });
+            ui.checkbox(&mut self.settings.auto_solve, "ドラッグ後に拘束を解く");
+            ui.separator();
+            if ui.button("JSON").on_hover_text("レシピ JSON を表示・編集").clicked() {
+                self.open_json_window();
+            }
+            if ui.button("SVG をコピー").clicked() {
+                self.copy_svg(ctx);
+            }
+        });
+    }
+
+    pub fn open_json_window(&mut self) {
+        self.json.open = true;
+        self.json.text = self.recipe.to_json_pretty();
+        self.json.message = None;
+    }
+
+    fn json_window(&mut self, ctx: &egui::Context) {
+        if !self.json.open {
+            return;
+        }
+        let mut open = true;
+        let mut apply = false;
+        let mut reload = false;
+        let mut paste = false;
+        egui::Window::new("レシピ JSON")
+            .open(&mut open)
+            .default_size([520.0, 560.0])
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.label("レシピが正本です。ここで直して「適用」すると図形が作り直されます（元に戻すで取り消せます）。");
+                ui.label("チャット AI の返答をそのまま貼り付けても読み込めます（説明文やコードブロックが混ざっていても可）。");
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new("適用").strong()).clicked() {
+                        apply = true;
+                    }
+                    if ui.button("今のレシピを表示").clicked() {
+                        reload = true;
+                    }
+                    if ui.button("クリップボードから貼り付けて適用").clicked() {
+                        paste = true;
+                    }
+                    if ui.button("コピー").clicked() {
+                        ctx.copy_text(self.json.text.clone());
+                    }
+                });
+                if let Some((ok, m)) = &self.json.message {
+                    ui.colored_label(if *ok { COLOR_OK } else { COLOR_BAD }, m);
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.json.text)
+                            .code_editor()
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(30),
+                    );
+                });
+            });
+        self.json.open = open;
+        if reload {
+            self.json.text = self.recipe.to_json_pretty();
+            self.json.message = None;
+        }
+        if paste {
+            match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                Ok(t) => {
+                    self.json.text = t;
+                    apply = true;
+                }
+                Err(e) => self.json.message = Some((false, format!("クリップボードを読めません: {e}"))),
+            }
+        }
+        if apply {
+            let text = self.json.text.clone();
+            if self.apply_text(&text) {
+                self.json.text = self.recipe.to_json_pretty();
+                let errs = self.ev.error_count();
+                self.json.message = Some((
+                    errs == 0,
+                    if errs == 0 { "適用しました".into() } else { format!("適用しました（エラー {errs} 件）") },
+                ));
+            } else if let Some((_, m, _)) = &self.status {
+                self.json.message = Some((false, m.clone()));
+            }
+        }
+    }
+
+    fn update_title(&mut self, ctx: &egui::Context) {
+        let name = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| if self.recipe.name.is_empty() { "無題".into() } else { self.recipe.name.clone() });
+        let title = format!("{APP_TITLE} - {name}{}", if self.dirty { " *" } else { "" });
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
+    }
+}
+
+fn snap_label(s: f64) -> String {
+    if s <= 0.0 { "なし".into() } else { vmon_core::recipe::fmt_num(s) }
+}
+
+fn file_stem(r: &Recipe) -> String {
+    let s: String = r
+        .name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    if s.is_empty() { "icon".into() } else { s }
+}
+
+impl eframe::App for VectorMonApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.autosave_due = Some(Instant::now());
+            self.flush_autosave(true);
+            self.settings.save();
+        }
+        self.shortcuts(&ctx);
+        self.flush_autosave(false);
+        self.update_title(&ctx);
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.end_edit_group();
+        }
+
+        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui, &ctx));
+        egui::Panel::bottom("status").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(w) = self.canvas.hover_world {
+                    ui.monospace(format!("x {:>6.2}  y {:>6.2}", w.x, w.y));
+                    ui.separator();
+                }
+                if let Some((ok, msg, at)) = &self.status {
+                    if at.elapsed() < Duration::from_secs(12) {
+                        ui.colored_label(if *ok { COLOR_OK } else { COLOR_BAD }, msg);
+                    }
+                } else {
+                    ui.label("ホイール: ズーム / 中ボタン・Space+ドラッグ: パン / Alt: スナップなし / 橙の点は式で決まる軸（動かない）");
+                }
+            });
+        });
+        egui::Panel::left("left").default_size(300.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| panels::left_panel(self, ui, &ctx));
+        });
+        egui::Panel::right("right").default_size(320.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| panels::right_panel(self, ui, &ctx));
+        });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(40, 44, 54)))
+            .show(ui, |ui| show_canvas(self, ui));
+        self.json_window(&ctx);
+    }
+}

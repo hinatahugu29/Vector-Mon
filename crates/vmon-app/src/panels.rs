@@ -1,0 +1,509 @@
+//! 左パネル（パラメータ・図形・拘束・診断）と右パネル（インスペクタ・実寸プレビュー・書き出し）。
+
+use eframe::egui::{self, Color32, RichText};
+use vmon_core::constraints::ConstraintState;
+use vmon_core::edit::freeze_field;
+use vmon_core::eval::Level;
+use vmon_core::recipe::{
+    CONSTRAINT_KINDS, ENTITY_KINDS, Entity, Num, Param, fmt_num,
+};
+use vmon_core::render::{RenderOptions, render_icon};
+use vmon_core::samples::SAMPLES;
+
+use crate::app::{BG_DARK, BG_LIGHT, FG_ON_DARK, FG_ON_LIGHT, VectorMonApp};
+use crate::widgets::{COLOR_BAD, COLOR_DIM, COLOR_EXPR, COLOR_OK, COLOR_WARN, num_field, text_field, value_label};
+
+pub const PREVIEW_SIZES: [u32; 5] = [16, 24, 32, 48, 64];
+
+#[derive(Default)]
+pub struct PreviewCache {
+    rev: u64,
+    textures: Vec<egui::TextureHandle>,
+}
+
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(title).strong().size(15.0));
+    ui.separator();
+}
+
+fn kind_label(kind: &str) -> &str {
+    match kind {
+        "line" => "直線",
+        "polyline" => "折れ線",
+        "rect" => "矩形",
+        "circle" => "円",
+        "arc" => "円弧",
+        _ => kind,
+    }
+}
+
+pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
+    section(ui, "サンプル");
+    ui.horizontal_wrapped(|ui| {
+        for (i, (name, _)) in SAMPLES.iter().enumerate() {
+            if ui.button(*name).clicked() {
+                app.load_sample(i);
+            }
+        }
+    });
+
+    section(ui, "キャンバス");
+    egui::Grid::new("canvas_grid").num_columns(3).show(ui, |ui| {
+        let fields: [(&str, Num); 3] = [
+            ("幅", app.recipe.canvas.width.clone()),
+            ("高さ", app.recipe.canvas.height.clone()),
+            ("余白", app.recipe.canvas.padding.clone()),
+        ];
+        let values = [app.ev.width, app.ev.height, app.ev.padding];
+        for (k, ((label, num), v)) in fields.into_iter().zip(values).enumerate() {
+            ui.label(label);
+            if let Some(n) = num_field(ui, ("canvas", k), &num, 110.0) {
+                app.edit(None, |r| match k {
+                    0 => r.canvas.width = n,
+                    1 => r.canvas.height = n,
+                    _ => r.canvas.padding = n,
+                });
+            }
+            value_label(ui, Some(v));
+            ui.end_row();
+        }
+        ui.label("背景");
+        let bg = app.recipe.canvas.background.clone().unwrap_or_default();
+        if let Some(s) = text_field(ui, "canvas_bg", &bg, 110.0, "なし（透明）") {
+            app.edit(None, |r| r.canvas.background = (!s.trim().is_empty()).then(|| s.trim().to_string()));
+        }
+        ui.end_row();
+    });
+
+    section(ui, "パラメータ");
+    ui.label(RichText::new("変えると図形がレシピから作り直されます。式では $名前 で参照します。").color(COLOR_DIM).small());
+    let mut remove: Option<usize> = None;
+    for i in 0..app.recipe.parameters.0.len() {
+        let prm = app.recipe.parameters.0[i].clone();
+        let evaluated = app.ev.params.get(i).and_then(|(_, v)| v.as_ref().ok().copied());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("${}", prm.name)).monospace().strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("×").on_hover_text("このパラメータを削除").clicked() {
+                    remove = Some(i);
+                }
+                if let Some(n) = num_field(ui, ("param", i), &prm.value, 90.0) {
+                    app.edit(None, |r| r.parameters.0[i].value = n);
+                }
+            });
+        });
+        match prm.value {
+            Num::Lit(mut v) => {
+                let lo = prm.min.unwrap_or(0.0_f64.min(v));
+                let hi = prm.max.unwrap_or((v * 2.0).max(lo + 1.0).max(24.0));
+                let step = prm.step.unwrap_or(0.0);
+                let resp = ui.add(
+                    egui::Slider::new(&mut v, lo..=hi)
+                        .step_by(step)
+                        .show_value(false),
+                );
+                if resp.changed() {
+                    let key = format!("param-slider-{i}");
+                    app.edit(Some(&key), |r| r.parameters.0[i].value = Num::lit(v));
+                }
+            }
+            Num::Expr(_) => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("式").color(COLOR_EXPR).small());
+                    value_label(ui, evaluated);
+                });
+            }
+        }
+    }
+    if let Some(i) = remove {
+        app.edit(None, |r| {
+            r.parameters.0.remove(i);
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut app.new_param_name).desired_width(120.0).hint_text("新しい名前"));
+        let name = app.new_param_name.trim().to_string();
+        let valid = !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && app.recipe.parameters.get(&name).is_none();
+        if ui.add_enabled(valid, egui::Button::new("追加")).clicked() {
+            app.edit(None, |r| {
+                r.parameters.0.push(Param { name, value: Num::Lit(1.0), min: Some(0.0), max: Some(12.0), step: Some(0.5) })
+            });
+            app.new_param_name.clear();
+        }
+    });
+
+    section(ui, "図形");
+    let mut action: Option<(&str, usize)> = None;
+    for (i, e) in app.recipe.entities.iter().enumerate() {
+        let err = matches!(app.ev.entities.get(i), Some(Err(_)));
+        let mut text = RichText::new(format!(
+            "{}  {}{}{}",
+            e.id,
+            kind_label(&e.kind),
+            if e.construction { "（補助線）" } else { "" },
+            if e.hidden { "（非表示）" } else { "" }
+        ));
+        if err {
+            text = text.color(COLOR_BAD);
+        }
+        ui.horizontal(|ui| {
+            if ui.selectable_label(app.selected == Some(i), text).clicked() {
+                app.selected = Some(i);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("×").on_hover_text("削除").clicked() {
+                    action = Some(("del", i));
+                }
+                if ui.small_button("↓").clicked() {
+                    action = Some(("down", i));
+                }
+                if ui.small_button("↑").clicked() {
+                    action = Some(("up", i));
+                }
+            });
+        });
+    }
+    match action {
+        Some(("del", i)) => app.delete_entity(i),
+        Some(("up", i)) if i > 0 => {
+            app.edit(None, |r| r.entities.swap(i, i - 1));
+            app.selected = Some(i - 1);
+        }
+        Some(("down", i)) if i + 1 < app.recipe.entities.len() => {
+            app.edit(None, |r| r.entities.swap(i, i + 1));
+            app.selected = Some(i + 1);
+        }
+        _ => {}
+    }
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("new_kind")
+            .selected_text(kind_label(&app.new_kind).to_string())
+            .show_ui(ui, |ui| {
+                for k in ENTITY_KINDS {
+                    ui.selectable_value(&mut app.new_kind, k.to_string(), kind_label(k));
+                }
+            });
+        if ui.button("図形を追加").clicked() {
+            let kind = app.new_kind.clone();
+            let id = app.recipe.fresh_id(&kind);
+            app.edit(None, |r| r.entities.push(Entity::new_default(&kind, id)));
+            app.selected = Some(app.recipe.entities.len() - 1);
+        }
+    });
+
+    section(ui, "拘束");
+    if app.recipe.constraints.is_empty() {
+        ui.label(RichText::new("拘束はありません").color(COLOR_DIM));
+    }
+    let mut remove_c = None;
+    let mut toggle_c = None;
+    for st in &app.ev.constraints {
+        let c = &app.recipe.constraints[st.index];
+        let (mark, col, detail) = match &st.state {
+            ConstraintState::Satisfied => ("✔", COLOR_OK, String::new()),
+            ConstraintState::Violated => ("✖", COLOR_BAD, format!("満たしていない（残差 {}）", fmt_num(st.residual))),
+            ConstraintState::Unevaluated(r) => ("？", COLOR_WARN, format!("未評価: {r}")),
+        };
+        let mut desc = format!("{} {}", c.kind, c.a.as_deref().unwrap_or(""));
+        if let Some(b) = &c.b {
+            desc.push_str(&format!(" · {b}"));
+        }
+        if let Some(v) = &c.value {
+            desc.push_str(&format!(" = {}", v.to_text()));
+        }
+        ui.horizontal(|ui| {
+            ui.colored_label(col, mark);
+            let resp = ui.label(RichText::new(desc).monospace().small());
+            let mut hover = c.note.clone().unwrap_or_default();
+            if !detail.is_empty() {
+                hover = format!("{hover}\n{detail}");
+            }
+            if !hover.trim().is_empty() {
+                resp.on_hover_text(hover.trim());
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("×").clicked() {
+                    remove_c = Some(st.index);
+                }
+                let mut en = c.enabled;
+                if ui.checkbox(&mut en, "").on_hover_text("有効／無効").changed() {
+                    toggle_c = Some(st.index);
+                }
+            });
+        });
+        if let Some(note) = &c.note {
+            ui.label(RichText::new(format!("    {note}")).color(COLOR_DIM).small());
+        }
+        if !detail.is_empty() {
+            ui.label(RichText::new(format!("    {detail}")).color(col).small());
+        }
+    }
+    if let Some(i) = remove_c {
+        app.edit(None, |r| {
+            r.constraints.remove(i);
+        });
+    }
+    if let Some(i) = toggle_c {
+        app.edit(None, |r| r.constraints[i].enabled = !r.constraints[i].enabled);
+    }
+    if ui.button("拘束を解く").on_hover_text("数値で書かれた寸法だけを動かして拘束を満たします（式とパラメータは動かしません）").clicked() {
+        app.solve_now(&[]);
+    }
+    egui::CollapsingHeader::new("拘束を追加").show(ui, |ui| {
+        let nc = &mut app.new_constraint;
+        egui::Grid::new("new_c").num_columns(2).show(ui, |ui| {
+            ui.label("種類");
+            egui::ComboBox::from_id_salt("nc_kind")
+                .selected_text(nc.kind.clone())
+                .show_ui(ui, |ui| {
+                    for k in CONSTRAINT_KINDS {
+                        ui.selectable_value(&mut nc.kind, k.to_string(), *k);
+                    }
+                });
+            ui.end_row();
+            for (label, slot) in [("a", &mut nc.a), ("b", &mut nc.b)] {
+                ui.label(label);
+                let mut s = slot.clone().unwrap_or_default();
+                if ui.add(egui::TextEdit::singleline(&mut s).desired_width(140.0).hint_text("例: handle.p1")).changed() {
+                    *slot = (!s.trim().is_empty()).then(|| s.trim().to_string());
+                }
+                ui.end_row();
+            }
+            ui.label("value");
+            let mut s = nc.value.as_ref().map(Num::to_text).unwrap_or_default();
+            if ui.add(egui::TextEdit::singleline(&mut s).desired_width(140.0).hint_text("distance / angle")).changed() {
+                nc.value = (!s.trim().is_empty()).then(|| Num::from_text(&s));
+            }
+            ui.end_row();
+        });
+        if ui.button("追加").clicked() {
+            let c = app.new_constraint.clone();
+            app.edit(None, |r| r.constraints.push(c));
+        }
+    });
+
+    section(ui, "診断");
+    if app.ev.diagnostics.is_empty() {
+        ui.colored_label(COLOR_OK, "エラーはありません");
+    }
+    for d in &app.ev.diagnostics {
+        let col = if d.level == Level::Error { COLOR_BAD } else { COLOR_WARN };
+        ui.colored_label(col, format!("{}: {}", d.place, d.message));
+    }
+}
+
+pub fn right_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
+    section(ui, "インスペクタ");
+    match app.selected {
+        None => {
+            ui.label(RichText::new("図形一覧かキャンバスで図形を選びます。").color(COLOR_DIM));
+        }
+        Some(i) => inspector(app, ui, i),
+    }
+
+    section(ui, "実寸プレビュー");
+    preview(app, ui, ctx);
+
+    section(ui, "書き出し");
+    ui.horizontal(|ui| {
+        if ui.button("SVG を書き出す...").clicked() {
+            app.export_svg();
+        }
+        if ui.button("SVG をコピー").clicked() {
+            app.copy_svg(ctx);
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.button("PNG を書き出す...").clicked() {
+            app.export_png();
+        }
+        egui::ComboBox::from_id_salt("png_size")
+            .selected_text(format!("{} px", app.settings.png_size))
+            .show_ui(ui, |ui| {
+                for s in [16, 24, 32, 48, 64, 128, 256, 512, 1024] {
+                    ui.selectable_value(&mut app.settings.png_size, s, format!("{s} px"));
+                }
+            });
+    });
+    ui.label(
+        RichText::new("currentColor は SVG ではそのまま、PNG では編集中の背景に合う色（明: 濃紺 / 暗: 白）で塗ります。")
+            .color(COLOR_DIM)
+            .small(),
+    );
+    ui.horizontal(|ui| {
+        if ui.button("JSON をコピー").clicked() {
+            app.copy_json(ctx);
+        }
+        if ui.button("JSON を貼り付け").clicked() {
+            app.paste_recipe();
+        }
+        if ui.button("AI 説明書をコピー").clicked() {
+            app.copy_guide(ctx);
+        }
+    });
+}
+
+fn inspector(app: &mut VectorMonApp, ui: &mut egui::Ui, i: usize) {
+    let Some(e) = app.recipe.entities.get(i).cloned() else { return };
+    let ee = app.ev.entities.get(i).cloned();
+    ui.horizontal(|ui| {
+        ui.label("id");
+        if let Some(s) = text_field(ui, ("ent_id", i), &e.id, 140.0, "")
+            && !s.trim().is_empty()
+        {
+            let s = s.trim().to_string();
+            app.edit(None, |r| r.entities[i].id = s);
+            app.set_status(true, "id を変えました（他の式・拘束の参照は自動では書き換えません）");
+        }
+        ui.label(RichText::new(kind_label(&e.kind)).color(COLOR_DIM));
+    });
+    if let Some(Err(m)) = &ee {
+        ui.colored_label(COLOR_BAD, m);
+    }
+    ui.label(RichText::new("数値か式（例: $padding、12 - $padding、@lens.cx）。橙は式で、ドラッグでは動きません。").color(COLOR_DIM).small());
+    let mut freeze: Option<String> = None;
+    egui::Grid::new(("fields", i)).num_columns(4).striped(true).show(ui, |ui| {
+        for key in e.field_keys() {
+            let cur = e.field(&key).cloned().unwrap_or(Num::Expr(String::new()));
+            ui.label(RichText::new(&key).monospace());
+            if let Some(n) = num_field(ui, ("field", i, &key), &cur, 150.0) {
+                let key2 = key.clone();
+                app.edit(None, |r| {
+                    r.entities[i].set_field(&key2, n);
+                });
+            }
+            let v = ee.as_ref().and_then(|r| r.as_ref().ok()).and_then(|x| x.value(&key));
+            value_label(ui, v);
+            if cur.is_expr() {
+                if ui.small_button("数値に固定").on_hover_text("式を今の値に置き換えます（ドラッグで動かせるようになります）").clicked() {
+                    freeze = Some(key.clone());
+                }
+            } else {
+                ui.label("");
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(k) = freeze {
+        let ev = app.ev.clone();
+        app.edit(None, |r| {
+            freeze_field(r, &ev, i, &k);
+        });
+    }
+    if e.kind == "polyline" {
+        ui.horizontal(|ui| {
+            let mut closed = e.closed;
+            if ui.checkbox(&mut closed, "閉じる").changed() {
+                app.edit(None, |r| r.entities[i].closed = closed);
+            }
+            if ui.small_button("点を追加").clicked() {
+                app.edit(None, |r| {
+                    if let Some(pts) = r.entities[i].points.as_mut() {
+                        let last = pts.last().cloned().unwrap_or([Num::Lit(12.0), Num::Lit(12.0)]);
+                        pts.push(last);
+                    }
+                });
+            }
+            if ui.small_button("最後の点を削除").clicked() {
+                app.edit(None, |r| {
+                    if let Some(pts) = r.entities[i].points.as_mut()
+                        && pts.len() > 2
+                    {
+                        pts.pop();
+                    }
+                });
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        let mut c = e.construction;
+        if ui.checkbox(&mut c, "作図補助線").changed() {
+            app.edit(None, |r| r.entities[i].construction = c);
+        }
+        let mut h = e.hidden;
+        if ui.checkbox(&mut h, "非表示").changed() {
+            app.edit(None, |r| r.entities[i].hidden = h);
+        }
+    });
+    ui.label(RichText::new("スタイル（空欄は既定を使う）").small());
+    egui::Grid::new(("style", i)).num_columns(2).show(ui, |ui| {
+        for (label, cur) in [
+            ("stroke", e.style.stroke.clone()),
+            ("fill", e.style.fill.clone()),
+            ("cap", e.style.cap.clone()),
+            ("join", e.style.join.clone()),
+        ] {
+            ui.label(label);
+            if let Some(s) = text_field(ui, ("style", i, label), cur.as_deref().unwrap_or(""), 140.0, "既定") {
+                let v = (!s.trim().is_empty()).then(|| s.trim().to_string());
+                app.edit(None, |r| {
+                    let st = &mut r.entities[i].style;
+                    match label {
+                        "stroke" => st.stroke = v,
+                        "fill" => st.fill = v,
+                        "cap" => st.cap = v,
+                        _ => st.join = v,
+                    }
+                });
+            }
+            ui.end_row();
+        }
+        ui.label("stroke_width");
+        let cur = e.style.stroke_width.as_ref().map(Num::to_text).unwrap_or_default();
+        if let Some(s) = text_field(ui, ("style", i, "sw"), &cur, 140.0, "既定") {
+            let v = (!s.trim().is_empty()).then(|| Num::from_text(&s));
+            app.edit(None, |r| r.entities[i].style.stroke_width = v);
+        }
+        ui.end_row();
+    });
+}
+
+fn preview(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
+    if app.preview.rev != app.rev || app.preview.textures.is_empty() {
+        app.preview.textures.clear();
+        for (bg, fg) in [(BG_LIGHT, FG_ON_LIGHT), (BG_DARK, FG_ON_DARK)] {
+            for s in PREVIEW_SIZES {
+                let opts = RenderOptions {
+                    foreground: fg,
+                    background: Some(app.ev.background.unwrap_or(bg)),
+                };
+                let img = match render_icon(&app.ev, s, &opts) {
+                    Some(pm) => egui::ColorImage::from_rgba_premultiplied(
+                        [pm.width() as usize, pm.height() as usize],
+                        pm.data(),
+                    ),
+                    None => egui::ColorImage::new([s as usize, s as usize], vec![Color32::RED; (s * s) as usize]),
+                };
+                app.preview.textures.push(ctx.load_texture(format!("pv{s}"), img, egui::TextureOptions::NEAREST));
+            }
+        }
+        app.preview.rev = app.rev;
+    }
+    let ppp = ctx.pixels_per_point();
+    ui.label(RichText::new("1 画素 = 画面の 1 ピクセルで表示しています").color(COLOR_DIM).small());
+    for (row, bg) in [(0usize, BG_LIGHT), (1, BG_DARK)] {
+        let frame = egui::Frame::NONE
+            .fill(Color32::from_rgb(bg[0], bg[1], bg[2]))
+            .inner_margin(8.0)
+            .corner_radius(4.0);
+        frame.show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                for (k, s) in PREVIEW_SIZES.iter().enumerate() {
+                    let tex = &app.preview.textures[row * PREVIEW_SIZES.len() + k];
+                    let size = tex.resolution_vec2() / ppp;
+                    ui.add(egui::Image::new((tex.id(), size))).on_hover_text(format!("{s} px"));
+                }
+            });
+        });
+    }
+    ui.horizontal(|ui| {
+        for s in PREVIEW_SIZES {
+            ui.label(RichText::new(format!("{s}")).color(COLOR_DIM).small());
+        }
+        ui.label(RichText::new("px").color(COLOR_DIM).small());
+    });
+}

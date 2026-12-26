@@ -1,0 +1,716 @@
+//! レシピ（JSON）のデータ構造。これがアイコンの正本で、画面の図形はここから生成される。
+
+use std::fmt;
+
+use serde::de::{MapAccess, Visitor};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// 数値、または式の文字列。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum Num {
+    Lit(f64),
+    Expr(String),
+}
+
+impl Num {
+    pub fn is_expr(&self) -> bool {
+        matches!(self, Num::Expr(_))
+    }
+    /// 表示・編集用の文字列。
+    pub fn to_text(&self) -> String {
+        match self {
+            Num::Lit(v) => fmt_num(*v),
+            Num::Expr(s) => s.clone(),
+        }
+    }
+    /// 入力欄の文字列から作る（数値として読めれば数値、それ以外は式）。
+    pub fn from_text(s: &str) -> Num {
+        let t = s.trim();
+        match t.parse::<f64>() {
+            Ok(v) if v.is_finite() => Num::Lit(v),
+            _ => Num::Expr(t.to_string()),
+        }
+    }
+    /// 書き戻し用に小数 4 桁へ丸めた数値。
+    pub fn lit(v: f64) -> Num {
+        Num::Lit(round4(v))
+    }
+}
+
+impl From<f64> for Num {
+    fn from(v: f64) -> Self {
+        Num::Lit(v)
+    }
+}
+impl From<&str> for Num {
+    fn from(s: &str) -> Self {
+        Num::Expr(s.to_string())
+    }
+}
+
+pub fn round4(v: f64) -> f64 {
+    let r = (v * 10000.0).round() / 10000.0;
+    if r == 0.0 { 0.0 } else { r }
+}
+
+/// 数値を短い文字列にする（小数 4 桁まで、末尾の 0 は省く）。
+pub fn fmt_num(v: f64) -> String {
+    let mut s = format!("{:.4}", round4(v));
+    if s.contains('.') {
+        while s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+    }
+    if s == "-0" { "0".to_string() } else { s }
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+fn is_true(v: &bool) -> bool {
+    *v
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Canvas {
+    #[serde(default = "Canvas::default_size")]
+    pub width: Num,
+    #[serde(default = "Canvas::default_size")]
+    pub height: Num,
+    /// 余白（ガイド表示用。図形からは `$pad` で参照できる）。
+    #[serde(default = "Canvas::default_padding")]
+    pub padding: Num,
+    /// 背景色（なければ透明）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+}
+
+impl Canvas {
+    fn default_size() -> Num {
+        Num::Lit(24.0)
+    }
+    fn default_padding() -> Num {
+        Num::Lit(2.0)
+    }
+}
+
+impl Default for Canvas {
+    fn default() -> Self {
+        Self {
+            width: Self::default_size(),
+            height: Self::default_size(),
+            padding: Self::default_padding(),
+            background: None,
+        }
+    }
+}
+
+/// 名前付きパラメータ。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub name: String,
+    pub value: Num,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub step: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum ParamRepr {
+    Plain(Num),
+    Full {
+        value: Num,
+        #[serde(default, skip_serializing_if = "Option::is_none", serialize_with = "ser_opt_f64")]
+        min: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none", serialize_with = "ser_opt_f64")]
+        max: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none", serialize_with = "ser_opt_f64")]
+        step: Option<f64>,
+    },
+}
+
+/// 整数値は `24.0` ではなく `24` と書く（人や AI が読みやすいように）。
+fn ser_f64<S: Serializer>(v: f64, s: S) -> Result<S::Ok, S::Error> {
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        s.serialize_i64(v as i64)
+    } else {
+        s.serialize_f64(v)
+    }
+}
+
+fn ser_opt_f64<S: Serializer>(v: &Option<f64>, s: S) -> Result<S::Ok, S::Error> {
+    match v {
+        Some(v) => ser_f64(*v, s),
+        None => s.serialize_none(),
+    }
+}
+
+impl Serialize for Num {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Num::Lit(v) => ser_f64(*v, s),
+            Num::Expr(e) => s.serialize_str(e),
+        }
+    }
+}
+
+/// パラメータの一覧。JSON では `{"padding": 2, "stroke_width": {"value": 2, "min": 1, "max": 3}}` の形で、書いた順を保つ。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Params(pub Vec<Param>);
+
+impl Params {
+    pub fn get(&self, name: &str) -> Option<&Param> {
+        self.0.iter().find(|p| p.name == name)
+    }
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut Param> {
+        self.0.iter_mut().find(|p| p.name == name)
+    }
+}
+
+impl Serialize for Params {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut m = s.serialize_map(Some(self.0.len()))?;
+        for p in &self.0 {
+            if p.min.is_none() && p.max.is_none() && p.step.is_none() {
+                m.serialize_entry(&p.name, &p.value)?;
+            } else {
+                m.serialize_entry(
+                    &p.name,
+                    &ParamRepr::Full {
+                        value: p.value.clone(),
+                        min: p.min,
+                        max: p.max,
+                        step: p.step,
+                    },
+                )?;
+            }
+        }
+        m.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Params {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Params;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("パラメータのオブジェクト（名前: 値）")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Params, A::Error> {
+                let mut out = Vec::new();
+                while let Some((name, repr)) = map.next_entry::<String, ParamRepr>()? {
+                    let p = match repr {
+                        ParamRepr::Plain(value) => Param {
+                            name,
+                            value,
+                            min: None,
+                            max: None,
+                            step: None,
+                        },
+                        ParamRepr::Full {
+                            value,
+                            min,
+                            max,
+                            step,
+                        } => Param {
+                            name,
+                            value,
+                            min,
+                            max,
+                            step,
+                        },
+                    };
+                    out.push(p);
+                }
+                Ok(Params(out))
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Style {
+    /// 線の色（`#rrggbb` / `#rrggbbaa` / `currentColor` / `none`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_width: Option<Num>,
+    /// `butt` / `round` / `square`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<String>,
+    /// `miter` / `round` / `bevel`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join: Option<String>,
+}
+
+impl Style {
+    pub fn is_empty(&self) -> bool {
+        *self == Style::default()
+    }
+}
+
+/// 図形の種類（MVP で描けるもの）。
+pub const ENTITY_KINDS: &[&str] = &["line", "polyline", "rect", "circle", "arc"];
+
+/// 図形。種類ごとに使う寸法の項目が決まる（[`Entity::field_keys`]）。
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Entity {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cx: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cy: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x1: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y1: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x2: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y2: Option<Num>,
+    /// 円弧の開始角・終了角（度。右が 0、時計回りが正）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<Vec<[Num; 2]>>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub closed: bool,
+    #[serde(default, skip_serializing_if = "Style::is_empty")]
+    pub style: Style,
+    /// 作図補助線（編集画面だけに表示し、書き出さない）。
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub construction: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub hidden: bool,
+    /// 拘束ソルバーに動かさせない項目（例: `["x", "y"]`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lock: Vec<String>,
+}
+
+impl Entity {
+    /// 種類ごとの寸法の項目（必須, 既定値）。
+    pub fn scalar_schema(kind: &str) -> &'static [(&'static str, Option<f64>)] {
+        match kind {
+            "line" => &[("x1", None), ("y1", None), ("x2", None), ("y2", None)],
+            "rect" => &[
+                ("x", None),
+                ("y", None),
+                ("w", None),
+                ("h", None),
+                ("r", Some(0.0)),
+            ],
+            "circle" => &[("cx", None), ("cy", None), ("r", None)],
+            "arc" => &[
+                ("cx", None),
+                ("cy", None),
+                ("r", None),
+                ("start", None),
+                ("end", None),
+            ],
+            _ => &[],
+        }
+    }
+
+    /// 編集できる寸法の項目名（polyline は `points.0.x` の形）。
+    pub fn field_keys(&self) -> Vec<String> {
+        if self.kind == "polyline" {
+            let n = self.points.as_ref().map_or(0, Vec::len);
+            let mut v = Vec::with_capacity(n * 2);
+            for i in 0..n {
+                v.push(format!("points.{i}.x"));
+                v.push(format!("points.{i}.y"));
+            }
+            v
+        } else {
+            Self::scalar_schema(&self.kind)
+                .iter()
+                .map(|(k, _)| k.to_string())
+                .collect()
+        }
+    }
+
+    pub fn field(&self, key: &str) -> Option<&Num> {
+        if let Some(rest) = key.strip_prefix("points.") {
+            let (i, axis) = rest.split_once('.')?;
+            let i: usize = i.parse().ok()?;
+            let p = self.points.as_ref()?.get(i)?;
+            return match axis {
+                "x" => Some(&p[0]),
+                "y" => Some(&p[1]),
+                _ => None,
+            };
+        }
+        match key {
+            "x" => self.x.as_ref(),
+            "y" => self.y.as_ref(),
+            "w" => self.w.as_ref(),
+            "h" => self.h.as_ref(),
+            "cx" => self.cx.as_ref(),
+            "cy" => self.cy.as_ref(),
+            "r" => self.r.as_ref(),
+            "x1" => self.x1.as_ref(),
+            "y1" => self.y1.as_ref(),
+            "x2" => self.x2.as_ref(),
+            "y2" => self.y2.as_ref(),
+            "start" => self.start.as_ref(),
+            "end" => self.end.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// 項目へ値を書く。書けた（その項目がある）なら true。
+    pub fn set_field(&mut self, key: &str, value: Num) -> bool {
+        if let Some(rest) = key.strip_prefix("points.") {
+            let Some((i, axis)) = rest.split_once('.') else {
+                return false;
+            };
+            let Ok(i) = i.parse::<usize>() else {
+                return false;
+            };
+            let Some(p) = self.points.as_mut().and_then(|p| p.get_mut(i)) else {
+                return false;
+            };
+            match axis {
+                "x" => p[0] = value,
+                "y" => p[1] = value,
+                _ => return false,
+            }
+            return true;
+        }
+        let slot = match key {
+            "x" => &mut self.x,
+            "y" => &mut self.y,
+            "w" => &mut self.w,
+            "h" => &mut self.h,
+            "cx" => &mut self.cx,
+            "cy" => &mut self.cy,
+            "r" => &mut self.r,
+            "x1" => &mut self.x1,
+            "y1" => &mut self.y1,
+            "x2" => &mut self.x2,
+            "y2" => &mut self.y2,
+            "start" => &mut self.start,
+            "end" => &mut self.end,
+            _ => return false,
+        };
+        *slot = Some(value);
+        true
+    }
+
+    /// 既定の寸法で新しい図形を作る（「図形を追加」用）。
+    pub fn new_default(kind: &str, id: String) -> Entity {
+        let mut e = Entity {
+            id,
+            kind: kind.to_string(),
+            ..Entity::default()
+        };
+        match kind {
+            "line" => {
+                e.x1 = Some(Num::Lit(6.0));
+                e.y1 = Some(Num::Lit(6.0));
+                e.x2 = Some(Num::Lit(18.0));
+                e.y2 = Some(Num::Lit(18.0));
+            }
+            "rect" => {
+                e.x = Some(Num::Lit(6.0));
+                e.y = Some(Num::Lit(6.0));
+                e.w = Some(Num::Lit(12.0));
+                e.h = Some(Num::Lit(12.0));
+                e.r = Some(Num::Lit(2.0));
+            }
+            "circle" => {
+                e.cx = Some(Num::Lit(12.0));
+                e.cy = Some(Num::Lit(12.0));
+                e.r = Some(Num::Lit(6.0));
+            }
+            "arc" => {
+                e.cx = Some(Num::Lit(12.0));
+                e.cy = Some(Num::Lit(12.0));
+                e.r = Some(Num::Lit(6.0));
+                e.start = Some(Num::Lit(180.0));
+                e.end = Some(Num::Lit(360.0));
+            }
+            "polyline" => {
+                e.points = Some(vec![
+                    [Num::Lit(6.0), Num::Lit(16.0)],
+                    [Num::Lit(12.0), Num::Lit(8.0)],
+                    [Num::Lit(18.0), Num::Lit(16.0)],
+                ]);
+            }
+            _ => {}
+        }
+        e
+    }
+}
+
+/// 拘束の種類（MVP で判定できるもの）。
+pub const CONSTRAINT_KINDS: &[&str] = &[
+    "horizontal",
+    "vertical",
+    "coincident",
+    "concentric",
+    "symmetric",
+    "equal",
+    "distance",
+    "angle",
+    "parallel",
+    "perpendicular",
+    "tangent",
+    "point_on",
+];
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Constraint {
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// 参照（`図形id` / `図形id.点名` / `図形id.属性`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub a: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub b: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Num>,
+    /// symmetric の軸（`vertical` = 縦の線 x=at、`horizontal` = 横の線 y=at）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Num>,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// モディファイアの種類（MVP で生成できるもの）。
+pub const MODIFIER_KINDS: &[&str] = &["mirror", "rotate_array"];
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Modifier {
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// 対象の図形 id。
+    #[serde(default)]
+    pub entities: Vec<String>,
+    /// mirror の軸（`vertical` = 左右反転 x=at、`horizontal` = 上下反転 y=at）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Num>,
+    /// rotate_array の個数（元を含む）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cx: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cy: Option<Num>,
+    /// rotate_array の 1 個ごとの角度（度）。省略時は 360 / count。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<Num>,
+}
+
+pub const RECIPE_FORMAT: &str = "vector-mon/recipe";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Recipe {
+    #[serde(default = "Recipe::default_format")]
+    pub format: String,
+    #[serde(default = "Recipe::default_version")]
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default)]
+    pub canvas: Canvas,
+    #[serde(default)]
+    pub parameters: Params,
+    #[serde(default)]
+    pub style: Style,
+    #[serde(default)]
+    pub entities: Vec<Entity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<Constraint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modifiers: Vec<Modifier>,
+}
+
+impl Default for Recipe {
+    fn default() -> Self {
+        Recipe {
+            format: Self::default_format(),
+            version: Self::default_version(),
+            name: String::new(),
+            canvas: Canvas::default(),
+            parameters: Params(vec![
+                Param {
+                    name: "stroke_width".into(),
+                    value: Num::Lit(2.0),
+                    min: Some(0.5),
+                    max: Some(4.0),
+                    step: Some(0.25),
+                },
+                Param {
+                    name: "padding".into(),
+                    value: Num::Lit(2.0),
+                    min: Some(0.0),
+                    max: Some(6.0),
+                    step: Some(0.5),
+                },
+            ]),
+            style: Style {
+                stroke: Some("currentColor".into()),
+                fill: Some("none".into()),
+                stroke_width: Some(Num::Expr("$stroke_width".into())),
+                cap: Some("round".into()),
+                join: Some("round".into()),
+            },
+            entities: Vec::new(),
+            constraints: Vec::new(),
+            modifiers: Vec::new(),
+        }
+    }
+}
+
+impl Recipe {
+    fn default_format() -> String {
+        RECIPE_FORMAT.to_string()
+    }
+    fn default_version() -> u32 {
+        1
+    }
+
+    pub fn from_json_str(s: &str) -> Result<Recipe, String> {
+        let r: Recipe = serde_json::from_str(s).map_err(|e| format!("レシピの JSON を読めません: {e}"))?;
+        if r.version > 1 {
+            return Err(format!(
+                "レシピの版 {} はこのアプリより新しいため読めません（対応: 1）",
+                r.version
+            ));
+        }
+        Ok(r)
+    }
+
+    /// チャット AI の返答のように、説明文やコードブロックに囲まれた JSON からも読む。
+    ///
+    /// 候補は「コードブロックの中身 → 全文 → 最初の `{` から最後の `}` まで」の順に試す（Grid-Mon と同じ方式）。
+    pub fn from_ai_text(text: &str) -> Result<Recipe, String> {
+        let text = text.trim_start_matches('\u{feff}');
+        let mut candidates: Vec<&str> = Vec::new();
+        let mut rest = text;
+        while let Some(start) = rest.find("```") {
+            let after = &rest[start + 3..];
+            let body_start = after.find('\n').map_or(after.len(), |i| i + 1);
+            let body = &after[body_start..];
+            let Some(end) = body.find("```") else {
+                candidates.push(body);
+                break;
+            };
+            candidates.push(&body[..end]);
+            rest = &body[end + 3..];
+        }
+        candidates.push(text);
+        if let (Some(a), Some(b)) = (text.find('{'), text.rfind('}'))
+            && a < b
+        {
+            candidates.push(&text[a..=b]);
+        }
+        let mut first_error: Option<String> = None;
+        for c in candidates {
+            let c = c.trim();
+            if c.is_empty() {
+                continue;
+            }
+            match Self::from_json_str(c) {
+                Ok(r) => return Ok(r),
+                Err(e) => {
+                    if first_error.is_none() && c.starts_with('{') {
+                        first_error = Some(e);
+                    }
+                }
+            }
+        }
+        Err(first_error.unwrap_or_else(|| "レシピの JSON が見つかりません".to_string()))
+    }
+
+    pub fn to_json_pretty(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_else(|_| "{}".into())
+    }
+
+    pub fn entity_index(&self, id: &str) -> Option<usize> {
+        self.entities.iter().position(|e| e.id == id)
+    }
+
+    /// 使われていない図形 id を作る（`kind1`, `kind2`, ...）。
+    pub fn fresh_id(&self, base: &str) -> String {
+        (1..)
+            .map(|i| format!("{base}{i}"))
+            .find(|id| self.entity_index(id).is_none())
+            .unwrap_or_else(|| base.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn params_keep_order_and_forms() {
+        let r = Recipe::from_json_str(
+            r#"{"parameters": {"z": 1, "a": "$z * 2", "m": {"value": 3, "min": 0, "max": 5}}, "entities": []}"#,
+        )
+        .unwrap();
+        let names: Vec<&str> = r.parameters.0.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["z", "a", "m"]);
+        assert_eq!(r.parameters.0[1].value, Num::Expr("$z * 2".into()));
+        assert_eq!(r.parameters.0[2].max, Some(5.0));
+        let back = Recipe::from_json_str(&r.to_json_pretty()).unwrap();
+        assert_eq!(back, r);
+    }
+
+    #[test]
+    fn ai_text_with_code_block() {
+        let text = "こちらです。\n```json\n{\"name\": \"x\", \"entities\": []}\n```\nどうぞ";
+        assert_eq!(Recipe::from_ai_text(text).unwrap().name, "x");
+    }
+
+    #[test]
+    fn integers_are_written_without_fraction() {
+        let json = Recipe::default().to_json_pretty();
+        assert!(json.contains("\"width\": 24,"), "{json}");
+        assert!(json.contains("\"step\": 0.25"), "{json}");
+        assert!(!json.contains("24.0"));
+    }
+
+    #[test]
+    fn fmt_num_is_short() {
+        assert_eq!(fmt_num(2.0), "2");
+        assert_eq!(fmt_num(2.50001), "2.5");
+        assert_eq!(fmt_num(-0.00001), "0");
+        assert_eq!(fmt_num(1.0 / 3.0), "0.3333");
+    }
+}

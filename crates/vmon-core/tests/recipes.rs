@@ -1,0 +1,299 @@
+#![allow(clippy::needless_range_loop)]
+//! 受け入れ確認: サンプルの読込・パラメータ追随・保存往復・貼り付け・SVG・拘束・ドラッグ方針。
+
+use vmon_core::constraints::ConstraintState;
+use vmon_core::edit::{drag_handle, freeze_field, handles, hit_test, move_entity};
+use vmon_core::eval::{Level, evaluate};
+use vmon_core::geom::{Geom, p};
+use vmon_core::recipe::{Constraint, Entity, Num, Recipe};
+use vmon_core::render::{RenderOptions, png_bytes, render_icon};
+use vmon_core::samples::SAMPLES;
+use vmon_core::solve::solve;
+use vmon_core::svg::to_svg;
+
+fn sample(i: usize) -> Recipe {
+    Recipe::from_json_str(SAMPLES[i].1).unwrap()
+}
+
+fn assert_clean(r: &Recipe) {
+    let ev = evaluate(r);
+    let errs: Vec<_> = ev
+        .diagnostics
+        .iter()
+        .filter(|d| d.level == Level::Error)
+        .collect();
+    assert!(errs.is_empty(), "{}: {errs:?}", r.name);
+    for c in &ev.constraints {
+        assert_eq!(
+            c.state,
+            ConstraintState::Satisfied,
+            "{} constraint {} ({:?}) residual {}",
+            r.name,
+            c.index,
+            r.constraints[c.index].note,
+            c.residual
+        );
+    }
+}
+
+fn set_param(r: &mut Recipe, name: &str, v: f64) {
+    r.parameters.get_mut(name).unwrap().value = Num::Lit(v);
+}
+
+#[test]
+fn samples_load_and_satisfy_constraints() {
+    assert_eq!(SAMPLES.len(), 3);
+    for i in 0..SAMPLES.len() {
+        assert_clean(&sample(i));
+    }
+}
+
+#[test]
+fn folder_has_intended_shape() {
+    let ev = evaluate(&sample(0));
+    let body = ev.entities[0].as_ref().unwrap();
+    assert_eq!(
+        body.geom,
+        Geom::Rect { x: 2.0, y: 5.5, w: 20.0, h: 15.5, r: 2.0 }
+    );
+    // タブの左足は角丸の終わり（x = 2 + 2）、本体の上辺上
+    let tab = ev.entities[2].as_ref().unwrap();
+    let Geom::Polyline { pts, .. } = &tab.geom else { panic!() };
+    assert_eq!(pts[0], p(4.0, 5.5));
+    assert_eq!(pts[3], p(11.0, 5.5));
+    // 作図補助線は書き出さない
+    let svg = to_svg(&ev, "");
+    assert_eq!(svg.matches("<line").count(), 0);
+}
+
+#[test]
+fn magnifier_handle_is_45_degrees_and_follows_lens() {
+    let mut r = sample(1);
+    for lens in [4.0, 5.5, 8.0] {
+        for pad in [1.0, 3.0, 4.5] {
+            set_param(&mut r, "lens_r", lens);
+            set_param(&mut r, "padding", pad);
+            assert_clean(&r);
+            let ev = evaluate(&r);
+            let lens_g = ev.entities[1].as_ref().unwrap().geom.clone();
+            let Geom::Circle { c, r: rr } = lens_g else { panic!() };
+            assert!((c.x - (pad + lens)).abs() < 1e-9 && (rr - lens).abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
+fn gear_rotate_array_follows_teeth_param() {
+    let mut r = sample(2);
+    for teeth in [5.0, 8.0, 12.0] {
+        set_param(&mut r, "teeth", teeth);
+        assert_clean(&r);
+        let ev = evaluate(&r);
+        let tooth_items = ev.scene.iter().filter(|s| s.entity == 2).count();
+        assert_eq!(tooth_items, teeth as usize);
+        let svg = to_svg(&ev, "");
+        assert_eq!(svg.matches("transform=\"matrix(").count(), teeth as usize - 1);
+    }
+}
+
+#[test]
+fn parameter_changes_keep_everything_consistent() {
+    let mut r = sample(0);
+    for (pad, sw, rad, tw) in [(0.0, 1.0, 0.0, 4.0), (3.0, 2.5, 4.0, 10.0), (5.0, 3.5, 5.0, 12.0)] {
+        set_param(&mut r, "padding", pad);
+        set_param(&mut r, "stroke_width", sw);
+        set_param(&mut r, "radius", rad);
+        set_param(&mut r, "tab_w", tw);
+        assert_clean(&r);
+        let ev = evaluate(&r);
+        let Geom::Rect { x, w, .. } = ev.entities[0].as_ref().unwrap().geom else { panic!() };
+        assert!((x - pad).abs() < 1e-9 && (x + w - (24.0 - pad)).abs() < 1e-9);
+        assert!((ev.entities[0].as_ref().unwrap().style.width - sw).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn save_and_reload_gives_same_shape() {
+    for i in 0..SAMPLES.len() {
+        let r = sample(i);
+        let json = r.to_json_pretty();
+        let back = Recipe::from_json_str(&json).unwrap();
+        assert_eq!(back, r);
+        assert_eq!(evaluate(&back).scene, evaluate(&r).scene);
+        let dir = std::env::temp_dir().join(format!("vmon-test-{}-{i}", std::process::id()));
+        let path = dir.join("icon.json");
+        vmon_core::write_atomic(&path, json.as_bytes()).unwrap();
+        let loaded = Recipe::from_json_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(to_svg(&evaluate(&loaded), ""), to_svg(&evaluate(&r), ""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn pasted_chat_answer_generates_shapes() {
+    let answer = "はい、どうぞ。\n\n```json\n{\n  \"parameters\": {\"padding\": 2, \"stroke_width\": 2},\n  \"style\": {\"stroke\": \"currentColor\", \"stroke_width\": \"$stroke_width\"},\n  \"entities\": [\n    {\"id\": \"c\", \"type\": \"circle\", \"cx\": 12, \"cy\": 12, \"r\": \"12 - $padding\"}\n  ]\n}\n```\n角を丸めたい場合は…";
+    let r = Recipe::from_ai_text(answer).unwrap();
+    let ev = evaluate(&r);
+    assert_eq!(ev.scene.len(), 1);
+    assert_eq!(ev.scene[0].geom, Geom::Circle { c: p(12.0, 12.0), r: 10.0 });
+}
+
+#[test]
+fn svg_is_well_formed() {
+    for i in 0..SAMPLES.len() {
+        let svg = to_svg(&evaluate(&sample(i)), SAMPLES[i].0);
+        assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
+        assert!(svg.contains("viewBox=\"0 0 24 24\""));
+        assert!(svg.trim_end().ends_with("</svg>"));
+        assert!(!svg.contains("NaN") && !svg.contains("inf"));
+        // 開始タグと終了タグの対応（自己終了タグ以外は svg と title だけ）
+        let opens = svg.matches('<').count();
+        let self_closing = svg.matches("/>").count();
+        let closes = svg.matches("</").count();
+        assert_eq!(opens - closes - self_closing, closes, "{svg}");
+    }
+}
+
+#[test]
+fn png_export_has_pixels() {
+    let ev = evaluate(&sample(1));
+    let opts = RenderOptions::from_eval(&ev, [17, 24, 39, 255]);
+    let bytes = png_bytes(&ev, 64, &opts).unwrap();
+    assert_eq!(&bytes[1..4], b"PNG");
+    let pm = render_icon(&ev, 64, &opts).unwrap();
+    let opaque = pm.data().chunks(4).filter(|px| px[3] > 0).count();
+    assert!(opaque > 200, "{opaque}");
+}
+
+#[test]
+fn unknown_constraint_is_reported_not_ignored() {
+    let mut r = sample(0);
+    r.constraints.push(Constraint {
+        kind: "curvature_continuity".into(),
+        a: Some("tab".into()),
+        enabled: true,
+        ..Constraint::default()
+    });
+    r.constraints.push(Constraint {
+        kind: "coincident".into(),
+        a: Some("nothing.p1".into()),
+        b: Some("tab.p0".into()),
+        enabled: true,
+        ..Constraint::default()
+    });
+    let ev = evaluate(&r);
+    let n = ev.constraints.len();
+    assert!(matches!(ev.constraints[n - 2].state, ConstraintState::Unevaluated(_)));
+    assert!(matches!(ev.constraints[n - 1].state, ConstraintState::Unevaluated(_)));
+}
+
+#[test]
+fn expression_errors_and_cycles_are_diagnosed() {
+    let mut r = Recipe::default();
+    r.parameters.0[0].value = Num::Expr("$padding * 2".into());
+    r.parameters.0[1].value = Num::Expr("$stroke_width + 1".into());
+    let mut a = Entity::new_default("circle", "a".into());
+    a.r = Some(Num::Expr("@b.r".into()));
+    let mut b = Entity::new_default("circle", "b".into());
+    b.r = Some(Num::Expr("@a.r".into()));
+    let mut c = Entity::new_default("circle", "c".into());
+    c.cx = Some(Num::Expr("12 +".into()));
+    let bez = Entity { id: "z".into(), kind: "bezier".into(), ..Entity::default() };
+    r.entities = vec![a, b, c, bez];
+    let ev = evaluate(&r);
+    assert!(ev.error_count() >= 5, "{:?}", ev.diagnostics);
+    assert!(ev.diagnostics.iter().any(|d| d.message.contains("循環")));
+    assert!(ev.diagnostics.iter().any(|d| d.message.contains("bezier")));
+    assert!(ev.scene.is_empty());
+}
+
+#[test]
+fn drag_does_not_overwrite_expressions() {
+    let mut r = sample(1);
+    let ev = evaluate(&r);
+    let hs = handles(&r, &ev, 2); // handle line
+    let p1 = hs.iter().find(|h| h.name == "p1").unwrap();
+    assert!(p1.fully_locked());
+    let before = r.clone();
+    let res = drag_handle(&mut r, &ev, p1, p(5.0, 5.0), Some(0.5));
+    assert_eq!(res.blocked, ["x1", "y1"]);
+    assert!(res.changed.is_empty());
+    assert_eq!(r, before);
+    // 明示的に数値へ固定すると動かせる
+    assert!(freeze_field(&mut r, &ev, 2, "x2"));
+    assert_eq!(r.entities[2].x2, Some(Num::Lit(21.0)));
+    let ev = evaluate(&r);
+    let p2 = handles(&r, &ev, 2).into_iter().find(|h| h.name == "p2").unwrap();
+    let res = drag_handle(&mut r, &ev, &p2, p(19.8, 19.2), Some(0.5));
+    assert_eq!(res.changed, ["x2"]);
+    assert_eq!(res.blocked, ["y2"]);
+    assert_eq!(r.entities[2].x2, Some(Num::Lit(20.0)));
+}
+
+#[test]
+fn drag_with_snap_and_move() {
+    let mut r = Recipe::default();
+    r.entities.push(Entity::new_default("rect", "box".into()));
+    let ev = evaluate(&r);
+    let res = move_entity(&mut r, &ev, 0, p(1.3, -0.2), Some(0.5));
+    assert_eq!(res.changed, ["x", "y"]);
+    assert_eq!(r.entities[0].x, Some(Num::Lit(7.5)));
+    assert_eq!(r.entities[0].y, Some(Num::Lit(6.0)));
+    let ev = evaluate(&r);
+    let br = handles(&r, &ev, 0).into_iter().find(|h| h.name == "br").unwrap();
+    drag_handle(&mut r, &ev, &br, p(20.1, 16.4), Some(0.5));
+    assert_eq!(r.entities[0].w, Some(Num::Lit(12.5)));
+    assert_eq!(r.entities[0].h, Some(Num::Lit(10.5)));
+    assert_eq!(hit_test(&evaluate(&r), p(7.5, 10.0), 0.3, false), Some(0));
+    assert_eq!(hit_test(&evaluate(&r), p(1.0, 1.0), 0.3, false), None);
+}
+
+#[test]
+fn solver_satisfies_simple_constraints_minimally() {
+    let mut r = Recipe::default();
+    let mut l = Entity::new_default("line", "l".into());
+    l.x1 = Some(Num::Lit(4.0));
+    l.y1 = Some(Num::Lit(10.0));
+    l.x2 = Some(Num::Lit(20.0));
+    l.y2 = Some(Num::Lit(13.0));
+    let mut c = Entity::new_default("circle", "c".into());
+    c.cx = Some(Num::Expr("$cx".into()));
+    c.cy = Some(Num::Expr("$cy".into()));
+    c.r = Some(Num::Lit(3.0));
+    c.lock = vec!["r".into()];
+    r.entities = vec![l, c];
+    r.constraints = vec![
+        Constraint { kind: "horizontal".into(), a: Some("l".into()), enabled: true, ..Default::default() },
+        Constraint { kind: "tangent".into(), a: Some("l".into()), b: Some("c".into()), enabled: true, ..Default::default() },
+    ];
+    let ev = evaluate(&r);
+    assert!(ev.constraints.iter().all(|c| c.state == ConstraintState::Violated));
+    // x 座標はほとんど動かない（減衰付きガウス・ニュートンは「なるべく動かさない」解に寄る）
+    let rep = solve(&mut r, &[]);
+    assert!(rep.solved, "{rep:?}");
+    assert_clean(&r);
+    let lit = |n: &Option<Num>| match n {
+        Some(Num::Lit(v)) => *v,
+        _ => f64::NAN,
+    };
+    assert!((lit(&r.entities[0].x1) - 4.0).abs() < 0.5);
+    assert!((lit(&r.entities[0].x2) - 20.0).abs() < 0.5);
+    // 円の上側（y = 9）か下側（y = 15）に接する
+    let y = lit(&r.entities[0].y1);
+    assert!((y - 9.0).abs() < 1e-3 || (y - 15.0).abs() < 1e-3, "{y}");
+}
+
+#[test]
+fn solver_reverts_when_impossible() {
+    let mut r = sample(1);
+    // 柄の先を式から外して動かし、角度の拘束と矛盾させる（柄の根元は式なので動かせない）
+    r.entities[2].x2 = Some(Num::Lit(22.0));
+    r.entities[2].y2 = Some(Num::Lit(16.0));
+    r.entities[2].lock = vec!["x2".into(), "y2".into()];
+    let before = r.clone();
+    let rep = solve(&mut r, &[]);
+    assert!(!rep.solved);
+    assert_eq!(r, before);
+    let ev = evaluate(&r);
+    assert!(ev.constraints.iter().any(|c| c.state == ConstraintState::Violated));
+}
