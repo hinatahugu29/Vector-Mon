@@ -361,6 +361,7 @@ pub fn right_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Contex
 
     section(ui, "実寸プレビュー");
     preview(app, ui, ctx);
+    pixel_check(app, ui);
 
     section(ui, "書き出し");
     ui.horizontal(|ui| {
@@ -732,4 +733,44 @@ fn modifiers_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             }
         }
     });
+}
+
+/// 画素の揃い: 水平・垂直の辺が、指定の大きさで画素の境目に乗っているか（にじまないか）。
+fn pixel_check(app: &mut VectorMonApp, ui: &mut egui::Ui) {
+    let natural = app.ev.width.max(app.ev.height).round().max(1.0) as u32;
+    let size = if app.pixel_size == 0 { natural } else { app.pixel_size };
+    let rep = vmon_core::pixel::check_pixels(&app.recipe, &app.ev, size);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("画素の揃い").strong());
+        egui::ComboBox::from_id_salt("pixel_size")
+            .selected_text(if app.pixel_size == 0 { format!("{natural} px（キャンバスと同じ）") } else { format!("{size} px") })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut app.pixel_size, 0, format!("{natural} px（キャンバスと同じ）"));
+                for s in [16, 20, 24, 32, 48] {
+                    ui.selectable_value(&mut app.pixel_size, s, format!("{s} px"));
+                }
+            });
+        if rep.issues.is_empty() && rep.notes.is_empty() {
+            ui.colored_label(COLOR_OK, "✔ にじむ辺なし");
+        } else {
+            ui.colored_label(COLOR_WARN, format!("にじむ図形 {}", rep.issues.len()));
+        }
+    })
+    .response
+    .on_hover_text("水平・垂直の辺（線なら中心 ± 線幅/2、塗りなら縁）が、その大きさで整数の画素位置に来るかを調べます。斜めの線・曲線は対象外です");
+    for n in &rep.notes {
+        ui.label(RichText::new(n).color(COLOR_WARN).small());
+    }
+    for issue in &rep.issues {
+        let r = ui.add(
+            egui::Label::new(RichText::new(format!("{}: {}", issue.id, issue.message)).color(COLOR_WARN).small())
+                .sense(egui::Sense::click()),
+        );
+        if r.hovered() {
+            app.highlight.push((issue.entity, None));
+        }
+        if r.on_hover_text("クリックで選択").clicked() {
+            app.selected = Some(issue.entity);
+        }
+    }
 }

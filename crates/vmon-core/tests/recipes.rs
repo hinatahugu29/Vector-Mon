@@ -54,13 +54,13 @@ fn folder_has_intended_shape() {
     let body = ev.entities[0].as_ref().unwrap();
     assert_eq!(
         body.geom,
-        Geom::Rect { x: 2.0, y: 5.5, w: 20.0, h: 15.5, r: 2.0 }
+        Geom::Rect { x: 2.0, y: 6.0, w: 20.0, h: 15.0, r: 2.0 }
     );
     // タブの左足は角丸の終わり（x = 2 + 2）、本体の上辺上
     let tab = ev.entities[2].as_ref().unwrap();
     let Geom::Polyline { pts, .. } = &tab.geom else { panic!() };
-    assert_eq!(pts[0], p(4.0, 5.5));
-    assert_eq!(pts[3], p(11.0, 5.5));
+    assert_eq!(pts[0], p(4.0, 6.0));
+    assert_eq!(pts[3], p(11.0, 6.0));
     // 作図補助線は書き出さない
     let svg = to_svg(&ev, "");
     assert_eq!(svg.matches("<line").count(), 0);

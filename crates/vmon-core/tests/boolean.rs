@@ -70,16 +70,16 @@ fn gap_and_keep() {
 fn folder_add_sample_has_gap_around_badge() {
     let r = sample("フォルダに追加");
     assert!(errors(&r).is_empty());
-    // 本体の右辺 x=22: バッジの近く（y=12）は切れ、遠く（y=8）は残る
-    assert_eq!(alpha(&r, 22.0, 12.0), 0);
+    // 本体の右辺 x=22: バッジ（中心 19,18・半径 4）の近く（y=13）は切れ、遠く（y=8）は残る
+    assert_eq!(alpha(&r, 22.0, 13.0), 0);
     assert!(alpha(&r, 22.0, 8.0) > 200);
     // バッジの輪は描かれる
-    assert!(alpha(&r, 23.0, 17.5) > 200);
-    // パラメータを変えると切り抜きも追随する（gap 0 なら y=12 も残る）
+    assert!(alpha(&r, 23.0, 18.0) > 200);
+    // パラメータを変えると切り抜きも追随する（gap 0・半径 3 なら y=13 も残る）
     let mut r0 = r.clone();
     r0.parameters.get_mut("gap").unwrap().value = Num::Lit(0.0);
     r0.parameters.get_mut("badge_r").unwrap().value = Num::Lit(3.0);
-    assert!(alpha(&r0, 22.0, 12.0) > 200);
+    assert!(alpha(&r0, 22.0, 13.0) > 200);
 }
 
 #[test]

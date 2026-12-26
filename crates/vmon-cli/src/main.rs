@@ -68,6 +68,14 @@ fn report(recipe: &Recipe) -> bool {
             c.b.as_deref().unwrap_or("")
         );
     }
+    let px = ev.width.max(ev.height).round().max(1.0) as u32;
+    let rep = vmon_core::pixel::check_pixels(recipe, &ev, px);
+    for n in &rep.notes {
+        println!("  [画素 {px}px] {n}");
+    }
+    for i in &rep.issues {
+        println!("  [画素 {px}px] {}: {}", i.id, i.message);
+    }
     ev.error_count() == 0
 }
 

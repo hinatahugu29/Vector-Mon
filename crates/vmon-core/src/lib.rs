@@ -11,6 +11,7 @@ pub mod expr;
 pub mod geom;
 pub mod recipe;
 pub mod outline;
+pub mod pixel;
 pub mod render;
 pub mod samples;
 pub mod set;

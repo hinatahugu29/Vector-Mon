@@ -90,6 +90,8 @@ pub struct VectorMonApp {
     pub new_constraint: vmon_core::recipe::Constraint,
     /// 開いているアイコンセット（なければ単体のレシピを編集）。
     pub set: Option<crate::setview::SetState>,
+    /// 画素の揃いを調べる大きさ（0 ならキャンバスの大きさ）。
+    pub pixel_size: u32,
 }
 
 impl VectorMonApp {
@@ -126,6 +128,7 @@ impl VectorMonApp {
                 ..Default::default()
             },
             set: None,
+            pixel_size: 0,
         };
         if let Some(p) = initial {
             app.open_path(p);
