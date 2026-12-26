@@ -429,9 +429,12 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         let mut pts = app.canvas.clicks.clone();
         if let Some(w) = app.canvas.hover_world {
             let targets = if !alt0 && app.settings.object_snap { snap_targets(&app.recipe, &app.ev, None, app.settings.show_construction) } else { Vec::new() };
-            // Ctrl: 前の点から縦・横・45° に固定
-            let from = if ui.input(|i| i.modifiers.command) { app.canvas.clicks.last().copied() } else { None };
+            // Ctrl: 縦・横・45° に固定（折れ線は前の点から、3 点円弧は始点から）
+            let from = if ui.input(|i| i.modifiers.command) { lock_origin(app.canvas.tool, &app.canvas.clicks) } else { None };
             let (q, hit) = place_point(w, snap0, &targets, SNAP_PX / view.scale as f64, from);
+            if let Some(o) = from {
+                draw_guide(&painter, &view, rect, o, lock_angle(o, q, None).1);
+            }
             if let Some(t) = &hit {
                 draw_snap(&painter, &view, t);
             }
@@ -450,7 +453,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             painter.circle_filled(view.to_screen(*q), 3.5, ACCENT);
         }
         let hint = match app.canvas.tool {
-            Tool::Arc3 => ["始点", "通過点", "終点"].get(app.canvas.clicks.len()).copied().unwrap_or(""),
+            Tool::Arc3 => ["始点", "通過点（Ctrl で始点から縦横・45°）", "終点（Ctrl で弦を縦横・45°）"].get(app.canvas.clicks.len()).copied().unwrap_or(""),
             _ => "ダブルクリック・Enter で確定 / 最初の点で閉じる / Esc で取り消し / Ctrl で縦横・45° に固定",
         };
         if let Some(w) = app.canvas.hover_world {
@@ -496,7 +499,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         let world = view.to_world(hp);
         let ctrl = ui.input(|i| i.modifiers.command);
         if app.canvas.tool.is_click_tool() {
-            let from = if ctrl && app.canvas.tool == Tool::Polyline { app.canvas.clicks.last().copied() } else { None };
+            let from = if ctrl { lock_origin(app.canvas.tool, &app.canvas.clicks) } else { None };
             let q = place_point(world, snap, &draw_targets, stol, from).0;
             // ダブルクリックの 2 回目は同じ点なので足さない（確定は下の double_clicked で）
             if !app.canvas.clicks.last().is_some_and(|l| l.dist(q) < 1e-9) {
@@ -675,11 +678,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                 app.edit(Some("canvas-drag"), |cur| *cur = r);
             }
             if let Some((o, dir)) = guide {
-                let s = view.to_screen(o);
-                let len = rect.width() + rect.height();
-                let v = vec2(dir.x as f32, dir.y as f32) * len;
-                let (a, b) = (s - v, s + v);
-                painter.with_clip_rect(rect).extend(Shape::dashed_line(&[a, b], Stroke::new(1.0, ACCENT), 6.0, 4.0));
+                draw_guide(&painter, &view, rect, o, dir);
             }
             if let Some(t) = &snapped {
                 draw_snap(&painter, &view, t);
@@ -747,6 +746,21 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         };
         ui.ctx().set_cursor_icon(cursor);
     }
+}
+
+/// クリックで点を置くツールで、Ctrl の固定の元になる点（折れ線は前の点、3 点円弧は始点: 弦が縦・横・45° になる）。
+fn lock_origin(tool: Tool, clicks: &[P]) -> Option<P> {
+    match tool {
+        Tool::Arc3 => clicks.first().copied(),
+        _ => clicks.last().copied(),
+    }
+}
+
+/// 固定した向きの補助線（`o` を通る、キャンバスいっぱいの破線）。
+fn draw_guide(painter: &egui::Painter, view: &View, rect: Rect, o: P, dir: P) {
+    let s = view.to_screen(o);
+    let v = vec2(dir.x as f32, dir.y as f32) * (rect.width() + rect.height());
+    painter.with_clip_rect(rect).extend(Shape::dashed_line(&[s - v, s + v], Stroke::new(1.0, ACCENT), 6.0, 4.0));
 }
 
 /// `q` を、`o` を通り向き `dir`（単位ベクトル）の線に下ろした点。
@@ -1017,5 +1031,24 @@ mod tests {
         drag(&mut app, p(10.0, 6.0), p(10.0, 6.0), true);
         drag(&mut app, p(11.0, 15.0), p(11.0, 15.0), true);
         assert_eq!(app.canvas.clicks, vec![p(4.0, 4.0), p(10.0, 4.0), p(10.0, 15.0)]);
+    }
+
+    #[test]
+    fn arc3_snaps_and_ctrl_locks_the_chord() {
+        // 始点は矩形の角 (14, 16) に吸着、通過点はそのまま、終点は Ctrl で始点から横（弦が水平）
+        let mut app = app_with(r#"{ "id": "box", "type": "rect", "x": 4, "y": 10, "w": 10, "h": 6 }"#);
+        app.canvas.tool = Tool::Arc3;
+        drag(&mut app, p(14.2, 15.8), p(14.2, 15.8), false);
+        drag(&mut app, p(18.0, 12.0), p(18.0, 12.0), false);
+        drag(&mut app, p(22.0, 16.5), p(22.0, 16.5), true);
+        assert!(app.canvas.clicks.is_empty(), "3 点で確定");
+        let a = app.recipe.entities.last().expect("円弧ができる");
+        assert_eq!(a.kind, "arc");
+        let ev = vmon_core::eval::evaluate(&app.recipe);
+        let Ok(ee) = &ev.entities[app.recipe.entities.len() - 1] else { panic!() };
+        let (s, e) = (ee.geom.point("start").unwrap(), ee.geom.point("end").unwrap());
+        let mut ends = [s, e];
+        ends.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert!(ends[0].dist(p(14.0, 16.0)) < 1e-6 && ends[1].dist(p(22.0, 16.0)) < 1e-6, "{ends:?}");
     }
 }
