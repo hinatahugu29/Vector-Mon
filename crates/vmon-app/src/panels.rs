@@ -599,8 +599,21 @@ fn inspector(app: &mut VectorMonApp, ui: &mut egui::Ui, i: usize) {
                         && pts.len() > 2
                     {
                         pts.pop();
+                        let n = pts.len();
+                        if let Some(rs) = r.entities[i].rounds.as_mut() {
+                            rs.truncate(n);
+                        }
                     }
                 });
+            }
+            if e.rounds.is_none() {
+                if ui.small_button("角ごとの角丸").on_hover_text("角ごとに半径を変えられるようにします（rounds.0, rounds.1, … が角の番号。両端は角ではありません）").clicked() {
+                    let n = e.points.as_ref().map_or(0, Vec::len);
+                    let r0 = e.round.clone().unwrap_or(Num::Lit(1.0));
+                    app.edit(None, |r| r.entities[i].rounds = Some(vec![r0; n]));
+                }
+            } else if ui.small_button("角ごとをやめる").on_hover_text("rounds を外し、round（全部の角が同じ）に戻します").clicked() {
+                app.edit(None, |r| r.entities[i].rounds = None);
             }
         });
     }

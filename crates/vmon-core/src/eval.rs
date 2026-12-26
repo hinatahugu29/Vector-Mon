@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::constraints::{ConstraintStatus, check_constraint};
 use crate::expr::{self, Env, ExprError};
-use crate::geom::{Affine, ArcClose, Geom, P, Seg, closed_arc, normalized_sweep, p, polygon_points, rounded_polyline, trim_polyline};
+use crate::geom::{Affine, ArcClose, Geom, P, Seg, closed_arc, normalized_sweep, p, polygon_points, rounded_polyline, rounded_polyline_each, trim_polyline};
 use crate::recipe::{ENTITY_KINDS, Entity, MODIFIER_KINDS, Num, Recipe, Style};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -471,12 +471,25 @@ impl Ctx<'_> {
             }
             self.optional_fields(e, &mut values)?;
             let round = opt(&values, "round", 0.0);
+            let mut radii = vec![round; out.len()];
+            if let Some(rs) = &e.rounds {
+                for (i, n) in rs.iter().enumerate().take(out.len()) {
+                    let v = self.eval_num(n, true).map_err(|m| format!("rounds[{i}]: {m}"))?;
+                    if v < 0.0 {
+                        return Err(format!("rounds[{i}] が負の数です"));
+                    }
+                    values.push((format!("rounds.{i}"), v));
+                    radii[i] = v;
+                }
+            }
             let (t0, t1) = trim(&values)?;
             let base = Geom::Polyline { pts: out.clone(), closed: e.closed };
             let trimmed = !e.closed && (t0 > 0.0 || t1 < 1.0);
             let pts = if trimmed { trim_polyline(&out, t0, t1) } else { out };
-            if round > 0.0 && pts.len() >= 3 {
-                let (start, segs) = rounded_polyline(&pts, e.closed, round);
+            // トリムすると角の番号がずれるので、角ごとの値はトリムしないときだけ使う
+            let radii = if trimmed { vec![round; pts.len()] } else { radii };
+            if radii.iter().any(|r| *r > 0.0) && pts.len() >= 3 {
+                let (start, segs) = rounded_polyline_each(&pts, e.closed, &radii);
                 Geom::Path { start, segs, closed: e.closed, base: Box::new(base) }
             } else if trimmed {
                 Geom::Path { start: pts[0], segs: pts[1..].iter().map(|q| Seg::Line(*q)).collect(), closed: false, base: Box::new(base) }

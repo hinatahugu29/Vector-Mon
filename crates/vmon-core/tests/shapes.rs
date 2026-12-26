@@ -228,3 +228,49 @@ fn elliptical_arc_from_start_end() {
     full.entities[0].clear_optional("end");
     assert!(matches!(geom(&full, 0), Geom::Ellipse { .. }));
 }
+
+#[test]
+fn per_corner_rounding() {
+    use vmon_core::edit::{HandleKind, drag_handle, handles};
+    use vmon_core::geom::Seg;
+    // 閉じた正方形。角 0 は丸めず、角 1 は 3、角 2 は既定の round（1）、角 3 は $r2（3）
+    let r = recipe(
+        r#"{ "id": "sq", "type": "polyline", "points": [[4,4],[20,4],[20,20],[4,20]], "closed": true,
+             "round": 1, "rounds": [0, 3] }"#,
+    );
+    assert!(errors(&r).is_empty(), "{:?}", errors(&r));
+    let radii = |r: &Recipe| -> Vec<f64> {
+        let Geom::Path { segs, .. } = geom(r, 0) else { panic!() };
+        segs.iter().filter_map(|s| if let Seg::Arc { r, .. } = s { Some((*r * 1000.0).round() / 1000.0) } else { None }).collect()
+    };
+    // 角 0 は丸めない → 円弧は 3 つ（角 1 = 3、角 2 = 1、角 3 = 1）
+    let mut got = radii(&r);
+    got.sort_by(f64::total_cmp);
+    assert_eq!(got, [1.0, 1.0, 3.0]);
+    let mut r2 = r.clone();
+    r2.entities[0].rounds.as_mut().unwrap().push(Num::Expr("$r2".into()));
+    r2.entities[0].rounds.as_mut().unwrap().insert(2, Num::lit(2.0));
+    let mut got = radii(&r2);
+    got.sort_by(f64::total_cmp);
+    assert_eq!(got, [2.0, 3.0, 3.0]);
+    // 項目として読める（インスペクタ・式）
+    assert!(r.entities[0].field_keys().contains(&"rounds.1".to_string()));
+    let ev = evaluate(&r);
+    assert_eq!(ev.entities[0].as_ref().unwrap().value("rounds.1"), Some(3.0));
+    // 角ごとの点を動かすと、その角の値だけ変わる
+    let hs = handles(&r, &ev, 0);
+    let h1 = hs.iter().find(|h| matches!(h.kind, HandleKind::Round { corner: 1 })).expect("角 1 の点");
+    assert!(!hs.iter().any(|h| h.keys == ["round"]), "rounds があるときは round の点を出さない");
+    let mut m = r.clone();
+    // 角 1 = (20,4)。入りの辺は (4,4) → (20,4)、接点までの距離 5 → 直角なので半径 5
+    drag_handle(&mut m, &ev, h1, p(15.0, 4.0), Some(0.5));
+    assert_eq!(m.entities[0].rounds.as_ref().unwrap()[1], Num::lit(5.0));
+    assert_eq!(m.entities[0].rounds.as_ref().unwrap()[0], Num::lit(0.0));
+    // 負の数はエラー、JSON に残る
+    let mut bad = r.clone();
+    bad.entities[0].rounds.as_mut().unwrap()[0] = Num::lit(-1.0);
+    assert!(errors(&bad).iter().any(|e| e.contains("rounds[0]")));
+    assert!(r.to_json_pretty().contains("\"rounds\""));
+    let back = Recipe::from_json_str(&r.to_json_pretty()).unwrap();
+    assert_eq!(back.entities[0].rounds, r.entities[0].rounds);
+}

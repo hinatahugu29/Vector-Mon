@@ -100,6 +100,16 @@ fn round_corner(g: &Geom, closed_shape: bool) -> Option<(usize, P, P, P)> {
     Some((k, pts[(k + n - 1) % n], pts[k], pts[(k + 1) % n]))
 }
 
+/// 折れ線の k 番目の角（前の点, 角, 次の点）。開いた折れ線の両端は角ではない。
+fn corner_at(g: &Geom, k: usize) -> Option<(P, P, P)> {
+    let Geom::Polyline { pts, closed } = g else { return None };
+    let n = pts.len();
+    if n < 3 || k >= n || (!*closed && (k == 0 || k == n - 1)) {
+        return None;
+    }
+    Some((pts[(k + n - 1) % n], pts[k], pts[(k + 1) % n]))
+}
+
 /// 追加の寸法（トリム・星の内側・角丸）を動かす点。書かれている項目だけ。
 fn extra_handles(recipe: &Recipe, ee: &crate::eval::EntityEval, entity: usize) -> Vec<Handle> {
     let e = &recipe.entities[entity];
@@ -119,6 +129,22 @@ fn extra_handles(recipe: &Recipe, ee: &crate::eval::EntityEval, entity: usize) -
         && pts.len() > 1
     {
         v.push(mk(recipe, entity, "inner", pts[1], HandleKind::Inner, &["inner"]));
+    }
+    // 角ごとの角丸: 書いてある角それぞれに点を出す
+    if let Some(rs) = &e.rounds {
+        for k in 0..rs.len() {
+            let key = format!("rounds.{k}");
+            if let (Some(r), Some((a, b, c))) = (ee.value(&key), corner_at(base, k)) {
+                let u = a.sub(b);
+                let l = u.len();
+                let half = corner_half_angle(a, b, c);
+                if l > 1e-9 {
+                    let t = if half > 1e-6 { (r / half.tan()).min(l / 2.0).min(c.dist(b) / 2.0) } else { 0.0 };
+                    v.push(mk(recipe, entity, &key, b.add(u.scale(t / l)), HandleKind::Round { corner: k }, &[key.as_str()]));
+                }
+            }
+        }
+        return v;
     }
     if e.round.is_some()
         && let Some(r) = ee.value("round")
@@ -281,6 +307,19 @@ pub fn drag_handle(
             write(recipe, h.entity, "inner", snap(to.dist(c), step).max(0.0), &mut res);
         }
         HandleKind::Round { corner } => {
+            if recipe.entities[h.entity].rounds.is_some() {
+                if let Some((a, b, c)) = corner_at(ee.geom.base(), *corner) {
+                    let u = a.sub(b);
+                    let l = u.len();
+                    let half = corner_half_angle(a, b, c);
+                    if l > 1e-9 && half > 1e-6 {
+                        let t = (to.sub(b).dot(u) / l).clamp(0.0, l / 2.0);
+                        let r = snap(t * half.tan(), step.map(|s| s / 2.0)).max(0.0);
+                        write(recipe, h.entity, &format!("rounds.{corner}"), r, &mut res);
+                    }
+                }
+                return res;
+            }
             let is_polygon = recipe.entities[h.entity].kind == "polygon";
             if let Some((k, a, b, c)) = round_corner(ee.geom.base(), is_polygon)
                 && k == *corner

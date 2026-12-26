@@ -329,6 +329,9 @@ pub struct Entity {
     /// 角丸の半径（折れ線・多角形）。矩形の `r` と同じ考え方。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round: Option<Num>,
+    /// 角ごとの角丸の半径（折れ線。i 番目は points の i 番目の角。書いてある角は `round` より優先）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<Vec<Num>>,
     /// トリム: 線の長さの割合 0〜1 で、描く範囲の始まりと終わり（直線・開いた折れ線・円弧）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_start: Option<Num>,
@@ -401,6 +404,11 @@ impl Entity {
                 .map(|(k, _)| k.to_string())
                 .collect()
         };
+        if self.kind == "polyline" {
+            for i in 0..self.rounds.as_ref().map_or(0, Vec::len) {
+                v.push(format!("rounds.{i}"));
+            }
+        }
         // 追加の寸法は、書かれているものだけ
         for (k, _, _) in Self::optional_schema(&self.kind) {
             if self.field(k).is_some() {
@@ -426,6 +434,9 @@ impl Entity {
     }
 
     pub fn field(&self, key: &str) -> Option<&Num> {
+        if let Some(i) = key.strip_prefix("rounds.").and_then(|i| i.parse::<usize>().ok()) {
+            return self.rounds.as_ref()?.get(i);
+        }
         if let Some(rest) = key.strip_prefix("points.") {
             let (i, axis) = rest.split_once('.')?;
             let i: usize = i.parse().ok()?;
@@ -481,6 +492,15 @@ impl Entity {
 
     /// 項目へ値を書く。書けた（その項目がある）なら true。
     pub fn set_field(&mut self, key: &str, value: Num) -> bool {
+        if let Some(i) = key.strip_prefix("rounds.").and_then(|i| i.parse::<usize>().ok()) {
+            return match self.rounds.as_mut().and_then(|r| r.get_mut(i)) {
+                Some(slot) => {
+                    *slot = value;
+                    true
+                }
+                None => false,
+            };
+        }
         if let Some(rest) = key.strip_prefix("points.") {
             let Some((i, axis)) = rest.split_once('.') else {
                 return false;

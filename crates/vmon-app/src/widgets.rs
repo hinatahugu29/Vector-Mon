@@ -273,3 +273,54 @@ pub fn setup_style(ctx: &egui::Context) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 数値欄の上でホイールを 1 刻み回したときの値（Shift の有無で）。実機の操作ツールでは Shift が届かないので、入力を直接作って確かめる。
+    fn wheel_once(shift: bool) -> Option<f64> {
+        let ctx = egui::Context::default();
+        let num = Num::lit(9.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
+        let mut rect = egui::Rect::NOTHING;
+        let mut result = None;
+        let mods = egui::Modifiers { shift, ..Default::default() };
+        // 1 回目: 配置を知る。2 回目: マウスを欄の上へ。3 回目: ホイール
+        for frame in 0..3 {
+            let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            input.events.push(egui::Event::ModifiersChanged(mods));
+            if frame >= 1 {
+                input.events.push(egui::Event::PointerMoved(rect.center()));
+            }
+            if frame == 2 {
+                input.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, 1.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: mods,
+                    source: egui::MouseWheelSource::Wheel,
+                });
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                let field = NumField::new(ui, "t", &num, 80.0).step(Some(0.5));
+                let edit = field.show(ui);
+                rect = ui.min_rect();
+                if frame == 2 {
+                    result = edit.and_then(|e| match e.value {
+                        Num::Lit(v) => Some(v),
+                        _ => None,
+                    });
+                }
+            });
+            out.textures_delta.clear();
+        }
+        result
+    }
+
+    #[test]
+    fn shift_wheel_is_fine_adjustment() {
+        assert_eq!(wheel_once(false), Some(9.5));
+        assert_eq!(wheel_once(true), Some(9.05));
+    }
+}

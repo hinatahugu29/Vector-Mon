@@ -347,9 +347,15 @@ fn wrap180(d: f64) -> f64 {
 /// 折れ線の角を半径 `r` で丸めた輪郭（始点と区間）。辺が短いときは半径を小さくする。
 /// 閉じていなければ両端の点はそのまま。
 pub fn rounded_polyline(pts: &[P], closed: bool, r: f64) -> (P, Vec<Seg>) {
+    rounded_polyline_each(pts, closed, &vec![r; pts.len()])
+}
+
+/// 角ごとに半径を変えた角丸（`radii[i]` が i 番目の角。足りない角は丸めない）。
+pub fn rounded_polyline_each(pts: &[P], closed: bool, radii: &[f64]) -> (P, Vec<Seg>) {
     let n = pts.len();
     // 各角の (入りの接点, 円弧) 。丸めない角は None
     let corner = |i: usize| -> Option<(P, Seg)> {
+        let r = radii.get(i).copied().unwrap_or(0.0);
         if r <= 1e-9 || n < 3 || (!closed && (i == 0 || i == n - 1)) {
             return None;
         }
