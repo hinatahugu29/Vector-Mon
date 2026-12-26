@@ -629,75 +629,86 @@ pub fn drag_params(
             .find(|h| h.name == handle_name)
             .map(|h| h.pos)
     };
-    // 元の値からの変化を小さく保つ重み（自由度が余るとき、なるべく少なく動かす）
-    let w = 0.05;
+    // 元の値からの変化を小さく保つ重み（自由度が余るとき、なるべく少なく動かす）。
+    // 重みはパラメータごとに「1 動かすと点がどれだけ動くか」を掛けて、点の動きの大きさにそろえる
+    // （角度（度）のように単位が違うパラメータでも、届かずに止まらないように）。
     let n = names.len();
     let mut x = x0.clone();
-    let residual = |x: &[f64], q: P| -> Vec<f64> {
-        let mut r = vec![q.x - to.x, q.y - to.y];
-        r.extend(x.iter().zip(&x0).map(|(a, b)| w * (a - b)));
-        r
-    };
     let Some(mut q) = pos_of(&x) else {
         return Err("評価できません".into());
     };
-    let mut r = residual(&x, q);
-    let cost = |r: &[f64]| r.iter().map(|v| v * v).sum::<f64>();
-    let mut lambda = 1e-3;
-    for _ in 0..30 {
-        let h = 1e-5;
-        let m = r.len();
-        let mut jac = vec![vec![0.0; n]; m];
-        for j in 0..n {
-            let mut xp = x.clone();
-            xp[j] += h;
-            let Some(qp) = pos_of(&xp) else { continue };
-            let rp = residual(&xp, qp);
-            for i in 0..m {
-                jac[i][j] = (rp[i] - r[i]) / h;
-            }
-        }
-        let mut a = vec![vec![0.0; n]; n];
-        let mut g = vec![0.0; n];
-        for i in 0..m {
+    let scale: Vec<f64> = (0..n)
+        .map(|j| {
+            let mut xp = x0.clone();
+            xp[j] += 1e-4;
+            pos_of(&xp).map_or(1.0, |qp| (qp.dist(q) / 1e-4).clamp(1e-3, 1e3))
+        })
+        .collect();
+    // 1 回目は重みを付けて「なるべく少なく動かす」向きを決め、2 回目は重みをごく小さくして点を目標まで届かせる
+    for w in [0.05, 1e-4] {
+        let residual = |x: &[f64], q: P| -> Vec<f64> {
+            let mut r = vec![q.x - to.x, q.y - to.y];
+            r.extend(x.iter().zip(&x0).zip(&scale).map(|((a, b), s)| w * s * (a - b)));
+            r
+        };
+        let mut r = residual(&x, q);
+        let cost = |r: &[f64]| r.iter().map(|v| v * v).sum::<f64>();
+        let mut lambda = 1e-3;
+        for _ in 0..30 {
+            let h = 1e-5;
+            let m = r.len();
+            let mut jac = vec![vec![0.0; n]; m];
             for j in 0..n {
-                g[j] -= jac[i][j] * r[i];
-                for k in 0..n {
-                    a[j][k] += jac[i][j] * jac[i][k];
+                let mut xp = x.clone();
+                xp[j] += h;
+                let Some(qp) = pos_of(&xp) else { continue };
+                let rp = residual(&xp, qp);
+                for i in 0..m {
+                    jac[i][j] = (rp[i] - r[i]) / h;
                 }
             }
-        }
-        let mut improved = false;
-        for _ in 0..8 {
-            let mut al = a.clone();
-            for (j, row) in al.iter_mut().enumerate() {
-                row[j] += lambda;
-            }
-            let Some(d) = crate::solve::solve_linear(al, g.clone()) else {
-                lambda *= 10.0;
-                continue;
-            };
-            let xn: Vec<f64> = x
-                .iter()
-                .zip(&d)
-                .zip(&bounds)
-                .map(|((v, dv), (lo, hi, _))| (v + dv).clamp(*lo, *hi))
-                .collect();
-            if let Some(qn) = pos_of(&xn) {
-                let rn = residual(&xn, qn);
-                if cost(&rn) < cost(&r) {
-                    x = xn;
-                    q = qn;
-                    r = rn;
-                    lambda = (lambda / 3.0).max(1e-9);
-                    improved = true;
-                    break;
+            let mut a = vec![vec![0.0; n]; n];
+            let mut g = vec![0.0; n];
+            for i in 0..m {
+                for j in 0..n {
+                    g[j] -= jac[i][j] * r[i];
+                    for k in 0..n {
+                        a[j][k] += jac[i][j] * jac[i][k];
+                    }
                 }
             }
-            lambda *= 4.0;
-        }
-        if !improved {
-            break;
+            let mut improved = false;
+            for _ in 0..8 {
+                let mut al = a.clone();
+                for (j, row) in al.iter_mut().enumerate() {
+                    row[j] += lambda;
+                }
+                let Some(d) = crate::solve::solve_linear(al, g.clone()) else {
+                    lambda *= 10.0;
+                    continue;
+                };
+                let xn: Vec<f64> = x
+                    .iter()
+                    .zip(&d)
+                    .zip(&bounds)
+                    .map(|((v, dv), (lo, hi, _))| (v + dv).clamp(*lo, *hi))
+                    .collect();
+                if let Some(qn) = pos_of(&xn) {
+                    let rn = residual(&xn, qn);
+                    if cost(&rn) < cost(&r) {
+                        x = xn;
+                        q = qn;
+                        r = rn;
+                        lambda = (lambda / 3.0).max(1e-9);
+                        improved = true;
+                        break;
+                    }
+                }
+                lambda *= 4.0;
+            }
+            if !improved {
+                break;
+            }
         }
     }
     let _ = q;

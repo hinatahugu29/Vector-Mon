@@ -360,3 +360,27 @@ fn radius_rounding() {
     // 刻みより小さくても 0 にはしない
     assert!((round_radius(p(0.0, 0.0), p(0.1, 0.0), 0.5).x - 0.5).abs() < 1e-9);
 }
+
+/// 楕円の点（中心・大きさ・楕円の円弧の始まりと終わり）でも、Shift のパラメータ調整が効く。
+#[test]
+fn ellipse_handles_drive_parameters() {
+    use vmon_core::edit::drag_params;
+    let mut r = Recipe::from_json_str(
+        r#"{ "format": "vector-mon/recipe", "version": 1, "canvas": { "width": 24, "height": 24 },
+             "parameters": { "r": 6, "r2": 3, "a": 0 },
+             "entities": [{ "id": "e", "type": "ellipse", "cx": 12, "cy": 12, "rx": "$r", "ry": "$r2", "start": "$a", "end": 180 }] }"#,
+    )
+    .unwrap();
+    let pv = |r: &Recipe, n: &str| match r.parameters.get(n).unwrap().value { vmon_core::recipe::Num::Lit(v) => v, _ => f64::NAN };
+    // 大きさの点 (12 + r, 12 + r2) を (20, 16) へ → r = 8, r2 = 4
+    let start = r.clone();
+    let ch = drag_params(&mut r, &start, 0, "size", p(20.0, 16.0)).expect("size");
+    assert!((pv(&r, "r") - 8.0).abs() < 0.05 && (pv(&r, "r2") - 4.0).abs() < 0.05, "{ch:?}");
+    // 始まりの角の点を楕円の真下へ → a = 90
+    let start = r.clone();
+    drag_params(&mut r, &start, 0, "start", p(12.0, 16.0)).expect("start");
+    assert!((pv(&r, "a") - 90.0).abs() < 1.0, "a = {}", pv(&r, "a"));
+    // 中心は数値なので、パラメータに依存していないと知らせる
+    let start = r.clone();
+    assert!(drag_params(&mut r, &start, 0, "center", p(10.0, 10.0)).is_err());
+}

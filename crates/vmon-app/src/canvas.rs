@@ -1079,6 +1079,30 @@ mod tests {
     }
 
     #[test]
+    fn shift_drag_on_ellipse_points_moves_parameters() {
+        let r = Recipe::from_json_str(
+            r#"{ "format": "vector-mon/recipe", "version": 1, "canvas": { "width": 24, "height": 24 },
+                 "parameters": { "rx": 6, "ry": 3, "a": 0 },
+                 "entities": [{ "id": "e", "type": "ellipse", "cx": 12, "cy": 12, "rx": "$rx", "ry": "$ry", "start": "$a", "end": 180 }] }"#,
+        )
+        .unwrap();
+        let mut app = VectorMonApp::with_state(Settings::default(), r);
+        app.selected = Some(0);
+        let shift = egui::Modifiers { shift: true, ..Default::default() };
+        let pv = |app: &VectorMonApp, n: &str| match app.recipe.parameters.get(n).unwrap().value {
+            Num::Lit(v) => v,
+            _ => f64::NAN,
+        };
+        // 大きさの点 (18, 15) を (20, 16) へ → rx = 8, ry = 4（式はそのまま）
+        drag_with(&mut app, p(18.0, 15.0), p(20.0, 16.0), shift);
+        assert_eq!((pv(&app, "rx"), pv(&app, "ry")), (8.0, 4.0));
+        assert!(matches!(app.recipe.entities[0].rx, Some(Num::Expr(_))), "式は残る");
+        // 始まりの角の点 (20, 12) を楕円の真下 (12, 16) へ → a = 90（角度のパラメータでも届く）
+        drag_with(&mut app, p(20.0, 12.0), p(12.0, 16.0), shift);
+        assert!((pv(&app, "a") - 90.0).abs() < 0.5, "a = {}", pv(&app, "a"));
+    }
+
+    #[test]
     fn arc3_snaps_and_ctrl_locks_the_chord() {
         // 始点は矩形の角 (14, 16) に吸着、通過点はそのまま、終点は Ctrl で始点から横（弦が水平）
         let mut app = app_with(r#"{ "id": "box", "type": "rect", "x": 4, "y": 10, "w": 10, "h": 6 }"#);
