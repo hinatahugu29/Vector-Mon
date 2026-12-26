@@ -19,9 +19,10 @@ Vector-Mon CLI（試作）
   vector-mon-cli render <recipe.json | -> [--svg <path>] [--outline-svg <path>] [--png <path>] [--size N] [--fg #rrggbb]
       --outline-svg: 線を輪郭にし切り抜きと合成した、1 本のパスだけの SVG
       SVG / PNG を書き出す（--size は PNG の長辺ピクセル数、既定 512。--fg は currentColor の色）
-  vector-mon-cli set <set.json> [--out <dir>] [--no-svg] [--outline] [--png N] [--fg #rrggbb]
+  vector-mon-cli set <set.json> [--out <dir>] [--no-svg] [--outline] [--png N[,N...]] [--sprite] [--sheet] [--fg #rrggbb]
       アイコンセットの各アイコンを共通パラメータで評価して表示する。--out を付けると一括で書き出す
-      （name.svg、--outline で name-outline.svg、--png で name.png）
+      （name.svg、--outline で name-outline.svg、--png で name.png。--png 16,24,32 なら name-16.png など）
+      --sprite: 全アイコンの <symbol> を集めた sprite.svg、--sheet: 確認用の一覧ページ preview.html
   vector-mon-cli fix-request <recipe.json | -> [依頼の文]
       エラー・満たしていない拘束・にじむ辺と今のレシピを、チャット AI への修正依頼文として表示する
   vector-mon-cli guide
@@ -139,7 +140,7 @@ fn run() -> Result<bool, String> {
             let path = PathBuf::from(args.get(1).ok_or(USAGE)?);
             let (set, icons) = vmon_core::set::load_set(&path)?;
             let mut out: Option<PathBuf> = None;
-            let mut opts = vmon_core::set::ExportOptions { svg: true, outline_svg: false, png: None, foreground: [17, 24, 39, 255] };
+            let mut opts = vmon_core::set::ExportOptions { svg: true, outline_svg: false, png_sizes: Vec::new(), sprite: false, sheet: false, foreground: [17, 24, 39, 255] };
             let mut it = args[2..].iter();
             while let Some(a) = it.next() {
                 let mut val = || it.next().cloned().ok_or(format!("{a} の値がありません"));
@@ -147,7 +148,14 @@ fn run() -> Result<bool, String> {
                     "--out" => out = Some(val()?.into()),
                     "--no-svg" => opts.svg = false,
                     "--outline" => opts.outline_svg = true,
-                    "--png" => opts.png = Some(val()?.parse().map_err(|_| "--png は整数です")?),
+                    "--png" => {
+                        opts.png_sizes = val()?
+                            .split(',')
+                            .map(|s| s.trim().parse::<u32>().map_err(|_| "--png は整数（カンマ区切りで複数）です".to_string()))
+                            .collect::<Result<_, _>>()?
+                    }
+                    "--sprite" => opts.sprite = true,
+                    "--sheet" => opts.sheet = true,
                     "--fg" => opts.foreground = parse_hex(&val()?).ok_or("--fg は #rrggbb です")?,
                     _ => return Err(format!("不明なオプション {a}\n\n{USAGE}")),
                 }

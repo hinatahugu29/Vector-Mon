@@ -65,7 +65,7 @@ impl VectorMonApp {
                     set_dirty: false,
                     thumbs: Vec::new(),
                     thumb_px: 48,
-                    export: ExportOptions { svg: true, outline_svg: false, png: None, foreground: FG_ON_LIGHT },
+                    export: ExportOptions { svg: true, outline_svg: false, png_sizes: Vec::new(), sprite: false, sheet: true, foreground: FG_ON_LIGHT },
                 };
                 st.reset_lists();
                 let first = st.icons.iter().position(|i| i.recipe.is_ok());
@@ -287,13 +287,26 @@ pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         }
         ui.checkbox(&mut st.export.svg, "SVG");
         ui.checkbox(&mut st.export.outline_svg, "輪郭 SVG");
-        let mut png = st.export.png.is_some();
-        if ui.checkbox(&mut png, "PNG").changed() {
-            st.export.png = png.then_some(256);
-        }
-        if let Some(s) = &mut st.export.png {
-            ui.add(egui::DragValue::new(s).range(8..=2048).suffix(" px"));
-        }
+        let png_label = if st.export.png_sizes.is_empty() {
+            "PNG: なし".to_string()
+        } else {
+            format!("PNG: {}", st.export.png_sizes.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(", "))
+        };
+        ui.menu_button(png_label, |ui| {
+            ui.label(RichText::new("2 つ以上選ぶと name-16.png のように大きさを付けます").small());
+            for s in [16u32, 20, 24, 32, 48, 64, 128, 256, 512] {
+                let mut on = st.export.png_sizes.contains(&s);
+                if ui.checkbox(&mut on, format!("{s} px")).changed() {
+                    st.export.png_sizes.retain(|x| *x != s);
+                    if on {
+                        st.export.png_sizes.push(s);
+                        st.export.png_sizes.sort_unstable();
+                    }
+                }
+            }
+        });
+        ui.checkbox(&mut st.export.sprite, "スプライト").on_hover_text("全アイコンの <symbol> を集めた sprite.svg（<use href=\"sprite.svg#名前\"/> で使う）");
+        ui.checkbox(&mut st.export.sheet, "一覧ページ").on_hover_text("preview.html: 明・暗の背景と 16・24・32・48 px で並べた確認用のページ");
         ui.separator();
         if ui.button("追加...").on_hover_text("レシピのファイルをセットに加える").clicked() {
             action = Some("add");

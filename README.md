@@ -59,7 +59,10 @@ cargo run --release -p vmon-cli -- fix-request examples/recipes/plus.json "線�
 - ファイル → セットを開く（「開く」でもセットのファイルなら判別します）。下部の帯にサムネイルが並び、クリックで切り替えます
 - パラメータ欄の「セット」の印が付いた値は共通です。変えると全アイコンのサムネイルが追従します。「共通に」「個別に」で切り替えます
 - 編集はセットの値を当てたまま行い、保存（Ctrl+S）でレシピ側とセット側に書き分けます（変更のあったファイルだけ）。レシピは単体でも開けます
-- 一括書き出し: SVG・輪郭 SVG・PNG をフォルダへ（`name.svg` / `name-outline.svg` / `name.png`）
+- 一括書き出し: SVG・輪郭 SVG・PNG をフォルダへ（`name.svg` / `name-outline.svg` / `name.png`）。PNG は大きさを複数選べます（`name-16.png` など）
+- スプライト: 全アイコンの `<symbol>` を集めた `sprite.svg`（`<svg><use href="sprite.svg#gear"/></svg>` で使う。色は文字色に従う）
+- 一覧ページ: `preview.html`（明・暗の背景、16・24・32・48 px で並べた確認用のページ）
+- CLI: `vector-mon-cli set examples/sets/basic.json --out out --png 16,24,32 --sprite --sheet`
 - セットにないパラメータでも、レシピの式が参照していればセットの値を使います
 
 ## 図形の種類と変数

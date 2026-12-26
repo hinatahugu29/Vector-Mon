@@ -285,3 +285,40 @@ pub fn to_svg(ev: &Evaluation, title: &str) -> String {
     out.push_str("</svg>\n");
     out
 }
+
+/// スプライト用の `<symbol id="…">`。切り抜きの mask の id には `id` を前に付けて、ほかのアイコンと重ならないようにする。
+pub fn to_symbol(ev: &Evaluation, title: &str, id: &str) -> String {
+    let full = to_svg(ev, title).replace("vmon-cut-", &format!("{id}-cut-"));
+    let mut lines = full.lines();
+    let root = lines.next().unwrap_or_default();
+    // ルートの属性のうち xmlns・width・height を除いたもの
+    let attrs: String = root
+        .trim_start_matches("<svg")
+        .trim_end_matches('>')
+        .split(r#"" "#)
+        .map(|a| a.trim().trim_end_matches('"').to_string())
+        .filter(|a| !a.is_empty() && !a.starts_with("xmlns=") && !a.starts_with("width=") && !a.starts_with("height="))
+        .map(|a| format!(" {a}\""))
+        .collect();
+    let mut out = format!("  <symbol id=\"{id}\"{attrs}>\n");
+    for l in lines {
+        if l.trim() == "</svg>" {
+            continue;
+        }
+        out.push_str("  ");
+        out.push_str(l);
+        out.push('\n');
+    }
+    out.push_str("  </symbol>\n");
+    out
+}
+
+/// `<symbol>` を集めたスプライト SVG（`<use href="sprite.svg#名前"/>` で使う）。
+pub fn sprite(symbols: &[String]) -> String {
+    let mut out = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\" style=\"display: none\">\n");
+    for s in symbols {
+        out.push_str(s);
+    }
+    out.push_str("</svg>\n");
+    out
+}

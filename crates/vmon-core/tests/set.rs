@@ -79,12 +79,40 @@ fn export_writes_all_files_and_reports_missing() {
         recipe: Err("読めません".into()),
     });
     let dir = std::env::temp_dir().join(format!("vmon-set-test-{}", std::process::id()));
-    let opts = ExportOptions { svg: true, outline_svg: true, png: Some(32), foreground: [0, 0, 0, 255] };
+    let opts = ExportOptions { svg: true, outline_svg: true, png_sizes: vec![32], sprite: false, sheet: false, foreground: [0, 0, 0, 255] };
     let rep = export_set(&set, &icons, &dir, &opts);
     assert_eq!(rep.written.len(), 36);
     assert_eq!(rep.failed.len(), 1);
     assert!(dir.join("gear-outline.svg").exists());
     assert!(std::fs::read_to_string(dir.join("plus.svg")).unwrap().contains("<line"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_png_sizes_sprite_and_sheet() {
+    let (set, icons) = load_set(&set_path()).unwrap();
+    let dir = std::env::temp_dir().join(format!("vmon-set-sprite-{}", std::process::id()));
+    let opts = ExportOptions { svg: false, outline_svg: false, png_sizes: vec![16, 24], sprite: true, sheet: true, foreground: [0, 0, 0, 255] };
+    let rep = export_set(&set, &icons, &dir, &opts);
+    assert!(rep.failed.is_empty(), "{:?}", rep.failed);
+    // PNG 2 サイズ × 12 + sprite.svg + preview.html
+    assert_eq!(rep.written.len(), icons.len() * 2 + 2);
+    assert!(dir.join("gear-16.png").exists() && dir.join("gear-24.png").exists());
+    let sprite = std::fs::read_to_string(dir.join("sprite.svg")).unwrap();
+    assert_eq!(sprite.matches("<symbol id=").count(), icons.len());
+    assert!(sprite.contains(r#"<symbol id="gear" viewBox="0 0 24 24""#), "{}", &sprite[..400.min(sprite.len())]);
+    assert!(!sprite.contains(" width=\"24\""), "symbol に width は付けない");
+    // 切り抜きの mask の id はアイコンごとに別
+    assert!(!sprite.contains("vmon-cut-"));
+    let masks: Vec<&str> = sprite.match_indices("<mask id=\"").map(|(i, _)| &sprite[i + 10..i + 40]).collect();
+    assert!(!masks.is_empty());
+    let mut uniq = masks.clone();
+    uniq.sort();
+    uniq.dedup();
+    assert_eq!(uniq.len(), masks.len(), "{masks:?}");
+    let html = std::fs::read_to_string(dir.join("preview.html")).unwrap();
+    assert!(html.contains("<use href=\"#gear\"/>") && html.contains("class=\"dark\""));
+    assert!(!html.contains("display: none"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

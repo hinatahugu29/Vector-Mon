@@ -167,12 +167,16 @@ pub struct ExportReport {
 }
 
 /// 書き出す形式。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ExportOptions {
     pub svg: bool,
     pub outline_svg: bool,
-    /// PNG の大きさ（None なら書かない）。
-    pub png: Option<u32>,
+    /// PNG の大きさ（空なら書かない）。1 つなら `name.png`、2 つ以上なら `name-16.png` のように大きさを付ける。
+    pub png_sizes: Vec<u32>,
+    /// 全アイコンの `<symbol>` を集めた `sprite.svg`。
+    pub sprite: bool,
+    /// 一覧の確認用ページ `preview.html`（明・暗の背景、いくつかの大きさ）。
+    pub sheet: bool,
     pub foreground: [u8; 4],
 }
 
@@ -184,6 +188,7 @@ pub fn export_set(set: &IconSet, icons: &[SetIcon], dir: &Path, opts: &ExportOpt
         rep.failed.push((dir.display().to_string(), e.to_string()));
         return rep;
     }
+    let mut symbols: Vec<(String, String, f64, f64)> = Vec::new();
     for icon in icons {
         let name = icon.stem();
         let recipe = match &icon.recipe {
@@ -213,15 +218,71 @@ pub fn export_set(set: &IconSet, icons: &[SetIcon], dir: &Path, opts: &ExportOpt
             let s = crate::outline::to_outline_svg(&ev, &recipe.name, crate::outline::DEFAULT_TOL);
             write(format!("{name}-outline.svg"), s.as_bytes());
         }
-        if let Some(size) = opts.png {
+        let mut write_err: Option<String> = None;
+        for &size in &opts.png_sizes {
             let ro = crate::render::RenderOptions { foreground: opts.foreground, background: ev.background };
+            let file = if opts.png_sizes.len() > 1 { format!("{name}-{size}.png") } else { format!("{name}.png") };
             match crate::render::png_bytes(&ev, size, &ro) {
-                Ok(b) => write(format!("{name}.png"), &b),
-                Err(e) => rep.failed.push((name.clone(), e)),
+                Ok(b) => write(file, &b),
+                Err(e) => write_err = Some(e),
             }
         }
+        if let Some(e) = write_err {
+            rep.failed.push((name.clone(), e));
+        }
+        if opts.sprite || opts.sheet {
+            symbols.push((name.clone(), crate::svg::to_symbol(&ev, &recipe.name, &symbol_id(&name)), ev.width, ev.height));
+        }
+    }
+    let mut write_file = |file: &str, bytes: &[u8]| {
+        let p = dir.join(file);
+        match crate::write_atomic(&p, bytes) {
+            Ok(()) => rep.written.push(p),
+            Err(e) => rep.failed.push((file.to_string(), e.to_string())),
+        }
+    };
+    let sprite = crate::svg::sprite(&symbols.iter().map(|s| s.1.clone()).collect::<Vec<_>>());
+    if opts.sprite {
+        write_file("sprite.svg", sprite.as_bytes());
+    }
+    if opts.sheet {
+        // ページ内のスプライトは display: none にしない（中の mask が描かれないブラウザがあるため）
+        let inline = sprite.replacen("style=\"display: none\"", "width=\"0\" height=\"0\" style=\"position: absolute\"", 1);
+        write_file("preview.html", preview_html(&set.name, &inline, &symbols).as_bytes());
     }
     rep
+}
+
+/// スプライトの id（英数字・`-`・`_` 以外は `-`）。
+pub fn symbol_id(name: &str) -> String {
+    let s: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
+    if s.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) { s } else { format!("i-{s}") }
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// 一覧の確認用ページ。スプライトを中に入れ、明・暗の背景と 16・24・32・48 px で並べる。
+fn preview_html(title: &str, sprite: &str, symbols: &[(String, String, f64, f64)]) -> String {
+    let mut rows = String::new();
+    for (name, _, w, h) in symbols {
+        let id = symbol_id(name);
+        let mut cells = String::new();
+        for size in [16, 24, 32, 48] {
+            let (sw, sh) = if w >= h { (size as f64, size as f64 * h / w) } else { (size as f64 * w / h, size as f64) };
+            cells.push_str(&format!(r##"<svg width="{sw}" height="{sh}"><use href="#{id}"/></svg>"##));
+        }
+        rows.push_str(&format!(
+            "<div class=\"icon\"><div class=\"light\">{cells}</div><div class=\"dark\">{cells}</div><div class=\"name\">{}</div></div>\n",
+            html_escape(name)
+        ));
+    }
+    let t = html_escape(if title.is_empty() { "アイコンセット" } else { title });
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"ja\">\n<head>\n<meta charset=\"utf-8\">\n<title>{t}</title>\n<style>\nbody {{ font-family: system-ui, sans-serif; margin: 24px; color: #111827; }}\n.grid {{ display: flex; flex-wrap: wrap; gap: 12px; }}\n.icon {{ border: 1px solid #e5e7eb; border-radius: 6px; overflow: hidden; }}\n.light, .dark {{ display: flex; align-items: center; gap: 12px; padding: 10px 12px; }}\n.light {{ background: #ffffff; color: #111827; }}\n.dark {{ background: #111827; color: #f9fafb; }}\n.name {{ font-size: 12px; padding: 6px 12px; background: #f3f4f6; }}\n</style>\n</head>\n<body>\n<h1>{t}</h1>\n<p>{} 個。currentColor は文字色（明: 濃い灰色 / 暗: 白）で表示しています。</p>\n{sprite}<div class=\"grid\">\n{rows}</div>\n</body>\n</html>\n",
+        symbols.len()
+    )
 }
 
 impl IconSet {
