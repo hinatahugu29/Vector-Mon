@@ -5,7 +5,7 @@ use eframe::egui::{
 };
 use vmon_core::edit::{DragResult, Handle, drag_handle, drag_params, entity_from_drag, handles, hit_test, move_entity, snap};
 use vmon_core::geom::Geom;
-use vmon_core::geom::{Affine, P, p};
+use vmon_core::geom::{Affine, P, lock_axis, p, square_corner};
 use vmon_core::render::{RenderOptions, render_view};
 use vmon_core::recipe::{Entity, Num};
 use vmon_core::{Evaluation, Recipe};
@@ -378,6 +378,9 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                 tip.push_str(&format!("\nShift+ドラッグで {} を調整", names.join(", ")));
             }
         }
+        if h.locked.len() < h.keys.len() && h.keys.len() == 2 {
+            tip.push_str("\nCtrl+ドラッグで縦か横だけに動かす");
+        }
         painter.text(
             view.to_screen(h.pos) + vec2(10.0, -10.0),
             egui::Align2::LEFT_BOTTOM,
@@ -404,7 +407,16 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         painter.text(
             view.to_screen(*b) + vec2(10.0, 10.0),
             egui::Align2::LEFT_TOP,
-            format!("{} , {}", vmon_core::recipe::fmt_num(b.x), vmon_core::recipe::fmt_num(b.y)),
+            format!(
+                "{} , {}{}",
+                vmon_core::recipe::fmt_num(b.x),
+                vmon_core::recipe::fmt_num(b.y),
+                match *kind {
+                    "line" => "（Ctrl で縦横）",
+                    "rect" => "（Ctrl で正方形）",
+                    _ => "",
+                }
+            ),
             egui::FontId::monospace(12.0),
             ACCENT,
         );
@@ -416,7 +428,12 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         let snap0 = if alt0 || app.settings.snap <= 0.0 { None } else { Some(app.settings.snap) };
         let mut pts = app.canvas.clicks.clone();
         if let Some(w) = app.canvas.hover_world {
-            pts.push(p(snap_v(w.x, snap0), snap_v(w.y, snap0)));
+            let mut q = p(snap_v(w.x, snap0), snap_v(w.y, snap0));
+            // Ctrl: 前の点から縦か横に固定
+            if ui.input(|i| i.modifiers.command) && let Some(l) = app.canvas.clicks.last() {
+                q = lock_axis(*l, q).0;
+            }
+            pts.push(q);
         }
         let g = match (app.canvas.tool, pts.len()) {
             (Tool::Arc3, 3) => vmon_core::geom::arc_through(pts[0], pts[1], pts[2]).map(|(c, r, start, end)| Geom::Arc { c, r, start, end }),
@@ -432,7 +449,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         }
         let hint = match app.canvas.tool {
             Tool::Arc3 => ["始点", "通過点", "終点"].get(app.canvas.clicks.len()).copied().unwrap_or(""),
-            _ => "ダブルクリック・Enter で確定 / 最初の点で閉じる / Esc で取り消し",
+            _ => "ダブルクリック・Enter で確定 / 最初の点で閉じる / Esc で取り消し / Ctrl で縦横に固定",
         };
         if let Some(w) = app.canvas.hover_world {
             painter.text(view.to_screen(w) + vec2(12.0, 12.0), egui::Align2::LEFT_TOP, hint, egui::FontId::proportional(12.0), ACCENT);
@@ -464,7 +481,10 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         let world = view.to_world(hp);
         let ctrl = ui.input(|i| i.modifiers.command);
         if app.canvas.tool.is_click_tool() {
-            let q = p(snap_v(world.x, snap), snap_v(world.y, snap));
+            let mut q = p(snap_v(world.x, snap), snap_v(world.y, snap));
+            if ctrl && app.canvas.tool == Tool::Polyline && let Some(l) = app.canvas.clicks.last() {
+                q = lock_axis(*l, q).0;
+            }
             // ダブルクリックの 2 回目は同じ点なので足さない（確定は下の double_clicked で）
             if !app.canvas.clicks.last().is_some_and(|l| l.dist(q) < 1e-9) {
                 app.canvas.clicks.push(q);
@@ -472,7 +492,13 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             if app.canvas.tool == Tool::Arc3 && app.canvas.clicks.len() >= 3 {
                 finish_click_tool(app);
             }
-        } else if ctrl && app.canvas.tool == Tool::Select && app.selected.is_some() {
+        } else if ctrl
+            && app.canvas.tool == Tool::Select
+            && app.selected.is_some()
+            && !hovered_handle.as_ref().is_some_and(|h| Some(h.entity) == app.selected)
+            && hit_test(&app.ev, world, 6.0 / view.scale as f64, app.settings.show_construction) != app.selected
+        {
+            // （選んでいる図形の点・本体を Ctrl で押したときは、下の軸固定のドラッグにする）
             // Ctrl+クリック: 2 つ目の図形（関係を付ける相手）
             let tol = 6.0 / view.scale as f64;
             let hit = hit_test(&app.ev, world, tol, app.settings.show_construction);
@@ -515,6 +541,9 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     if primary_down {
         app.canvas.param_mode |= app.canvas.param_lock || ui.input(|i| i.modifiers.shift);
         let shift = app.canvas.param_mode;
+        // Ctrl: 動きを縦か横の一方に固定する（軸の向きの補助線を出す）
+        let lock = ui.input(|i| i.modifiers.command);
+        let mut guide: Option<(P, bool)> = None;
         if let (Some(drag), Some(pos)) = (app.canvas.drag.as_mut(), ui.input(|i| i.pointer.interact_pos())) {
             let world = view.to_world(pos);
             let mut param_msg: Option<(bool, String)> = None;
@@ -539,6 +568,14 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                         None
                     } else {
                         let mut r = start.clone();
+                        let world = if lock {
+                            let pw = view.to_world(*press);
+                            let (lw, horiz) = lock_axis(pw, world);
+                            guide = Some((handle.pos, horiz));
+                            p(handle.pos.x + lw.x - pw.x, handle.pos.y + lw.y - pw.y)
+                        } else {
+                            world
+                        };
                         if shift {
                             by_params(&mut r, start, handle.entity, &handle.name, world, last);
                         } else {
@@ -547,8 +584,20 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                         Some(r)
                     }
                 }
-                Drag::Create { b, .. } => {
+                Drag::Create { kind, a, b } => {
                     *b = p(snap_v(world.x, snap), snap_v(world.y, snap));
+                    if lock {
+                        match *kind {
+                            // 直線は縦か横、矩形は正方形
+                            "line" => {
+                                let (q, horiz) = lock_axis(*a, *b);
+                                *b = q;
+                                guide = Some((*a, horiz));
+                            }
+                            "rect" => *b = square_corner(*a, *b),
+                            _ => {}
+                        }
+                    }
                     None
                 }
                 Drag::Body { entity, start_world, start, start_ev, press, moved, last } => {
@@ -557,6 +606,13 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                         None
                     } else {
                         let mut r = start.clone();
+                        let world = if lock {
+                            let (lw, horiz) = lock_axis(*start_world, world);
+                            guide = Some((*start_world, horiz));
+                            lw
+                        } else {
+                            world
+                        };
                         let d = p(world.x - start_world.x, world.y - start_world.y);
                         if shift {
                             if let Some(h0) = handles(start, start_ev, *entity).into_iter().next() {
@@ -572,6 +628,11 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             };
             if let Some(r) = new_recipe {
                 app.edit(Some("canvas-drag"), |cur| *cur = r);
+            }
+            if let Some((o, horiz)) = guide {
+                let s = view.to_screen(o);
+                let (a, b) = if horiz { (pos2(rect.left(), s.y), pos2(rect.right(), s.y)) } else { (pos2(s.x, rect.top()), pos2(s.x, rect.bottom())) };
+                painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.0, ACCENT), 6.0, 4.0));
             }
             if let Some((ok, m)) = param_msg {
                 app.set_status(ok, m);
@@ -687,4 +748,127 @@ pub fn finish_click_tool(app: &mut VectorMonApp) {
     app.selected = Some(app.recipe.entities.len() - 1);
     app.canvas.tool = Tool::Select;
     app.set_status(true, format!("図形「{id}」を追加しました"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::Settings;
+
+    fn app_with(entities: &str) -> VectorMonApp {
+        let r = Recipe::from_json_str(&format!(
+            r#"{{ "format": "vector-mon/recipe", "version": 1, "canvas": {{ "width": 24, "height": 24 }}, "entities": [{entities}] }}"#
+        ))
+        .unwrap();
+        VectorMonApp::with_state(Settings::default(), r)
+    }
+
+    /// キャンバスで a → b（ワールド座標）へドラッグする。`ctrl` は動かしている間ずっと押す。
+    /// 実機の操作ツールでは修飾キーが届かないので、egui への入力を直接作って確かめる。
+    fn drag(app: &mut VectorMonApp, a: P, b: P, ctrl: bool) {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let mut area = Rect::NOTHING;
+        let mods = egui::Modifiers { ctrl, command: ctrl, ..Default::default() };
+        let (w, h) = (app.ev.width as f32, app.ev.height as f32);
+        let to_screen = move |q: P, area: Rect| {
+            let scale = (area.width() / w).min(area.height() / h) * 0.88;
+            let origin = area.center() - vec2(w, h) * scale / 2.0;
+            pos2(origin.x + q.x as f32 * scale, origin.y + q.y as f32 * scale)
+        };
+        let mut sa = Pos2::ZERO;
+        let mut sb = Pos2::ZERO;
+        for frame in 0..7 {
+            let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let ev = &mut input.events;
+            match frame {
+                1 => ev.push(egui::Event::PointerMoved(sa)),
+                2 => ev.push(egui::Event::PointerButton { pos: sa, button: PointerButton::Primary, pressed: true, modifiers: mods }),
+                3 | 4 => {
+                    ev.push(egui::Event::ModifiersChanged(mods));
+                    let t = if frame == 3 { 0.5 } else { 1.0 };
+                    ev.push(egui::Event::PointerMoved(sa + (sb - sa) * t));
+                }
+                5 => ev.push(egui::Event::PointerButton { pos: sb, button: PointerButton::Primary, pressed: false, modifiers: mods }),
+                _ => {}
+            }
+            if frame >= 1 {
+                input.events.insert(0, egui::Event::ModifiersChanged(mods));
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                area = ui.available_rect_before_wrap();
+                show_canvas(app, ui);
+            });
+            out.textures_delta.clear();
+            if frame == 0 {
+                sa = to_screen(a, area);
+                sb = to_screen(b, area);
+            }
+        }
+    }
+
+    fn lit(n: &Option<Num>) -> f64 {
+        match n {
+            Some(Num::Lit(v)) => *v,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn ctrl_locks_new_line_to_an_axis_and_rect_to_square() {
+        let mut app = app_with("");
+        app.canvas.tool = Tool::Line;
+        drag(&mut app, p(4.0, 4.0), p(16.0, 7.0), true);
+        let l = app.recipe.entities.last().expect("直線ができる");
+        assert_eq!((lit(&l.y1), lit(&l.y2)), (4.0, 4.0), "横に固定");
+        assert_eq!(lit(&l.x2), 16.0);
+        // Ctrl なしなら斜めのまま
+        let mut app = app_with("");
+        app.canvas.tool = Tool::Line;
+        drag(&mut app, p(4.0, 4.0), p(16.0, 7.0), false);
+        assert_eq!(lit(&app.recipe.entities.last().unwrap().y2), 7.0);
+        // 矩形は正方形
+        let mut app = app_with("");
+        app.canvas.tool = Tool::Rect;
+        drag(&mut app, p(4.0, 4.0), p(14.0, 8.0), true);
+        let r = app.recipe.entities.last().unwrap();
+        assert_eq!((lit(&r.w), lit(&r.h)), (10.0, 10.0));
+    }
+
+    #[test]
+    fn ctrl_locks_moving_a_shape_and_a_point() {
+        // 選んだ図形の本体を Ctrl で押してドラッグ: 横だけに動く（2 つ目の選択にはならない）
+        let mut app = app_with(r#"{ "id": "l", "type": "line", "x1": 4, "y1": 12, "x2": 20, "y2": 12 }"#);
+        app.selected = Some(0);
+        drag(&mut app, p(12.0, 12.0), p(15.0, 13.0), true);
+        let l = &app.recipe.entities[0];
+        assert_eq!((lit(&l.x1), lit(&l.y1), lit(&l.x2), lit(&l.y2)), (7.0, 12.0, 23.0, 12.0));
+        assert_eq!(app.selected2, None);
+        // 点（端）を Ctrl でドラッグ: 縦だけに動く
+        let mut app = app_with(r#"{ "id": "l", "type": "line", "x1": 4, "y1": 12, "x2": 20, "y2": 12 }"#);
+        app.selected = Some(0);
+        drag(&mut app, p(20.0, 12.0), p(21.0, 4.0), true);
+        let l = &app.recipe.entities[0];
+        assert_eq!((lit(&l.x2), lit(&l.y2)), (20.0, 4.0));
+    }
+
+    #[test]
+    fn ctrl_click_on_another_shape_still_picks_the_second() {
+        let mut app = app_with(r#"{ "id": "a", "type": "line", "x1": 4, "y1": 6, "x2": 20, "y2": 6 }, { "id": "b", "type": "line", "x1": 4, "y1": 18, "x2": 20, "y2": 18 }"#);
+        app.selected = Some(0);
+        let before = app.recipe.clone();
+        drag(&mut app, p(12.0, 18.0), p(12.0, 18.0), true);
+        assert_eq!(app.selected2, Some(1));
+        assert_eq!(app.recipe, before);
+    }
+
+    #[test]
+    fn ctrl_locks_polyline_points_to_the_previous_point() {
+        let mut app = app_with("");
+        app.canvas.tool = Tool::Polyline;
+        drag(&mut app, p(4.0, 4.0), p(4.0, 4.0), false);
+        drag(&mut app, p(10.0, 6.0), p(10.0, 6.0), true);
+        drag(&mut app, p(11.0, 15.0), p(11.0, 15.0), true);
+        assert_eq!(app.canvas.clicks, vec![p(4.0, 4.0), p(10.0, 4.0), p(10.0, 15.0)]);
+    }
 }

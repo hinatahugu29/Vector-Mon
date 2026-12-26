@@ -653,6 +653,24 @@ pub fn nearest_fraction(g: &Geom, q: P) -> Option<f64> {
     }
 }
 
+/// 軸固定: `from` から `to` への動きのうち、大きい方の軸だけを残す（横なら y を、縦なら x を `from` にそろえる）。
+/// 2 つ目は横に固定したかどうか。
+pub fn lock_axis(from: P, to: P) -> (P, bool) {
+    if (to.x - from.x).abs() >= (to.y - from.y).abs() {
+        (p(to.x, from.y), true)
+    } else {
+        (p(from.x, to.y), false)
+    }
+}
+
+/// `a` を角にした正方形の向かいの角（`b` の向きのまま、長い方の辺にそろえる）。
+pub fn square_corner(a: P, b: P) -> P {
+    let s = (b.x - a.x).abs().max((b.y - a.y).abs());
+    let sx = if b.x < a.x { -1.0 } else { 1.0 };
+    let sy = if b.y < a.y { -1.0 } else { 1.0 };
+    p(a.x + sx * s, a.y + sy * s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

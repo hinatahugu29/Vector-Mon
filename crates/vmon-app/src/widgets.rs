@@ -354,7 +354,6 @@ mod tests {
     #[test]
     fn shift_drag_is_fine_adjustment() {
         let (coarse, fine) = (drag_right(false).expect("ドラッグで変わる"), drag_right(true).expect("Shift ドラッグで変わる"));
-        eprintln!("drag 40px: coarse {coarse}, fine {fine}");
         let (dc, df) = (coarse - 9.0, fine - 9.0);
         assert!(dc > 0.0 && df > 0.0, "{coarse} {fine}");
         // 同じ距離で 1/10（刻みに丸めるので少しずれてよい）

@@ -294,3 +294,13 @@ fn per_corner_rounding() {
     let back = Recipe::from_json_str(&r.to_json_pretty()).unwrap();
     assert_eq!(back.entities[0].rounds, r.entities[0].rounds);
 }
+
+/// Ctrl を押しながらのドラッグの軸固定と、矩形の正方形化。
+#[test]
+fn axis_lock_and_square() {
+    use vmon_core::geom::{lock_axis, square_corner};
+    assert_eq!(lock_axis(p(2.0, 2.0), p(10.0, 3.0)), (p(10.0, 2.0), true));
+    assert_eq!(lock_axis(p(2.0, 2.0), p(3.0, -9.0)), (p(2.0, -9.0), false));
+    assert_eq!(square_corner(p(2.0, 2.0), p(10.0, 5.0)), p(10.0, 10.0));
+    assert_eq!(square_corner(p(10.0, 10.0), p(7.0, 2.0)), p(2.0, 2.0));
+}

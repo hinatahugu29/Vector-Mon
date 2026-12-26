@@ -117,8 +117,19 @@ impl VectorMonApp {
             .as_ref()
             .map(|s| s.recipe.clone())
             .unwrap_or_else(|| Recipe::from_json_str(SAMPLES[0].1).unwrap_or_default());
+        let mut app = Self::with_state(settings, recipe);
+        if let Some(p) = initial {
+            app.open_path(p);
+        } else if let Some(s) = session {
+            app.restore_session(s);
+        }
+        app
+    }
+
+    /// 設定とレシピから作る（ファイルや自動保存は読まない。テストからも使う）。
+    pub fn with_state(settings: Settings, recipe: Recipe) -> Self {
         let ev = evaluate(&recipe);
-        let mut app = Self {
+        Self {
             recipe,
             ev,
             rev: 1,
@@ -154,13 +165,7 @@ impl VectorMonApp {
             pixel_size: 0,
             ai_window: (false, String::new()),
             new_color_name: String::new(),
-        };
-        if let Some(p) = initial {
-            app.open_path(p);
-        } else if let Some(s) = session {
-            app.restore_session(s);
         }
-        app
     }
 
     pub fn set_status(&mut self, ok: bool, msg: impl Into<String>) {
