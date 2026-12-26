@@ -88,8 +88,10 @@ Vector-Mon は、アイコンを「図形の集まり」ではなく「寸法と
 | `rect` | `x, y, w, h`、角丸 `r`（省略時 0） | `tl`, `tr`, `br`, `bl`, `center` |
 | `circle` | `cx, cy, r` | `center` |
 | `arc` | `cx, cy, r, start, end`（度。start から end へ時計回り） | `center`, `start`, `end`, `mid` |
-| `ellipse` | `cx, cy, rx, ry` | `center`, `right`, `bottom` |
+| `ellipse` | `cx, cy, rx, ry`（任意で `start`, `end`, `close`: 楕円の円弧） | `center`, `right`, `bottom` |
 | `polygon` | `cx, cy, r, sides`（3〜64）、`rotation`（最初の頂点の角度、省略時 -90 = 真上） | `p0`, `p1`, …（頂点） |
+
+楕円に `start` と `end`（度。右が 0、時計回りが正。中心から見た向き）を書くと楕円の円弧になります。`close` は円弧と同じく `open` / `chord` / `pie`。
 
 共通の項目:
 

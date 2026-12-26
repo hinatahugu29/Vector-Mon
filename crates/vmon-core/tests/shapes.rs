@@ -197,3 +197,34 @@ fn rename_param_rewrites_only_whole_names() {
     assert_eq!(r.rename_param("rad", "r2"), None);
     assert_eq!(r.rename_param("rad", "bad-name"), None);
 }
+
+#[test]
+fn elliptical_arc_from_start_end() {
+    // 下半分（0° → 180°、時計回り = 下側）を扇形で
+    let r = recipe(r#"{ "id": "e", "type": "ellipse", "cx": 12, "cy": 12, "rx": 8, "ry": 4, "start": 0, "end": 180, "close": "pie" }"#);
+    assert!(errors(&r).is_empty(), "{:?}", errors(&r));
+    let g = geom(&r, 0);
+    let Geom::Path { start, segs, closed, base } = &g else { panic!("{g:?}") };
+    assert!(*closed);
+    assert!(matches!(**base, Geom::Ellipse { .. }), "名前付きの点・ハンドルは元の楕円から");
+    assert!(start.dist(p(20.0, 12.0)) < 1e-9);
+    // 点は楕円の上、下側（y ≥ 12）。最後は中心へ戻る
+    let pts: Vec<_> = segs.iter().map(|s| match s { vmon_core::geom::Seg::Line(q) => *q, other => panic!("{other:?}") }).collect();
+    assert!(pts.last().unwrap().dist(p(12.0, 12.0)) < 1e-9);
+    for q in &pts[..pts.len() - 1] {
+        let v = ((q.x - 12.0) / 8.0).powi(2) + ((q.y - 12.0) / 4.0).powi(2);
+        assert!((v - 1.0).abs() < 1e-9 && q.y >= 12.0 - 1e-9, "{q:?}");
+    }
+    // 90° の向きは真下 (12, 16)
+    assert!(pts.iter().any(|q| q.dist(p(12.0, 16.0)) < 1e-9));
+    assert!(g.contains(p(12.0, 14.0)) && !g.contains(p(12.0, 10.0)));
+    assert!(to_svg(&evaluate(&r), "").contains("<path"));
+    // 書いていなければ今までどおりの楕円、開いた線なら閉じない
+    let mut open = r.clone();
+    open.entities[0].close = None;
+    assert!(!geom(&open, 0).is_closed());
+    let mut full = r.clone();
+    full.entities[0].clear_optional("start");
+    full.entities[0].clear_optional("end");
+    assert!(matches!(geom(&full, 0), Geom::Ellipse { .. }));
+}

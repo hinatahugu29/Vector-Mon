@@ -550,9 +550,10 @@ fn inspector(app: &mut VectorMonApp, ui: &mut egui::Ui, i: usize) {
         app.edit(None, |r| r.entities[i].clear_optional(&k));
     }
     let missing: Vec<_> = optional.iter().filter(|(k, _, _)| e.field(k).is_none()).collect();
-    if !missing.is_empty() || e.kind == "arc" {
+    let has_close = e.kind == "arc" || (e.kind == "ellipse" && (e.start.is_some() || e.end.is_some()));
+    if !missing.is_empty() || has_close {
         ui.horizontal_wrapped(|ui| {
-            if e.kind == "arc" {
+            if has_close {
                 ui.label("閉じ方");
                 let cur = e.close.clone().unwrap_or_else(|| "open".into());
                 let label = |k: &str| match k {

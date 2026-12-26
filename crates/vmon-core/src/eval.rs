@@ -506,7 +506,33 @@ impl Ctx<'_> {
                     if g("rx") < 0.0 || g("ry") < 0.0 {
                         return Err("rx, ry は 0 以上です".into());
                     }
-                    Geom::Ellipse { c: p(g("cx"), g("cy")), rx: g("rx"), ry: g("ry") }
+                    let (c, rx, ry) = (p(g("cx"), g("cy")), g("rx"), g("ry"));
+                    let base = Geom::Ellipse { c, rx, ry };
+                    if e.start.is_none() && e.end.is_none() {
+                        base
+                    } else {
+                        // 楕円の円弧: 角度は中心から見た向き（右が 0、時計回りが正）。細かい折れ線で表し、元の楕円を base に持つ
+                        let close = match e.close.as_deref() {
+                            None | Some("open") => ArcClose::Open,
+                            Some("chord") => ArcClose::Chord,
+                            Some("pie") => ArcClose::Pie,
+                            Some(o) => return Err(format!("close「{o}」は使えません（open / chord / pie）")),
+                        };
+                        let (s, en) = normalized_sweep(opt(&values, "start", 0.0), opt(&values, "end", 360.0));
+                        let at = |deg: f64| {
+                            let a = deg.to_radians();
+                            // 向き a の半直線と楕円の交点
+                            let k = 1.0 / ((a.cos() / rx.max(1e-12)).powi(2) + (a.sin() / ry.max(1e-12)).powi(2)).sqrt();
+                            p(c.x + k * a.cos(), c.y + k * a.sin())
+                        };
+                        let n = (((en - s) / 3.0).ceil() as usize).max(2);
+                        let mut segs: Vec<Seg> = (1..=n).map(|i| Seg::Line(at(s + (en - s) * i as f64 / n as f64))).collect();
+                        let full = en - s >= 359.999;
+                        if close == ArcClose::Pie && !full {
+                            segs.push(Seg::Line(c));
+                        }
+                        Geom::Path { start: at(s), segs, closed: full || close != ArcClose::Open, base: Box::new(base) }
+                    }
                 }
                 "polygon" => {
                     let n = g("sides").round();

@@ -420,6 +420,7 @@ impl Entity {
                 ("trim_end", 1.0, "トリムの終わり（0〜1、開いた折れ線）"),
             ],
             "polygon" => &[("inner", 0.0, "星の内側の半径"), ("round", 0.0, "角丸の半径")],
+            "ellipse" => &[("start", 0.0, "楕円の円弧: 開始角"), ("end", 360.0, "楕円の円弧: 終了角")],
             _ => &[],
         }
     }
@@ -471,6 +472,8 @@ impl Entity {
             "round" => &mut self.round,
             "trim_start" => &mut self.trim_start,
             "trim_end" => &mut self.trim_end,
+            "start" => &mut self.start,
+            "end" => &mut self.end,
             _ => return,
         };
         *slot = None;
