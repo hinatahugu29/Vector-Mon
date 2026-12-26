@@ -15,9 +15,9 @@ pub const SET_FORMAT: &str = "vector-mon/set";
 /// セットで揃えるキャンバスの大きさ（省略した項目はレシピのまま）。
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SetCanvas {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", serialize_with = "crate::recipe::ser_opt_f64")]
     pub width: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", serialize_with = "crate::recipe::ser_opt_f64")]
     pub height: Option<f64>,
 }
 

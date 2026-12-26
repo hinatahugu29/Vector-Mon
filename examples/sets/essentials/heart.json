@@ -1,0 +1,18 @@
+{
+  "format": "vector-mon/recipe",
+  "version": 1,
+  "name": "ハート",
+  "canvas": { "width": 24, "height": 24, "padding": "$padding" },
+  "parameters": {
+    "padding": { "value": 2, "min": 0, "max": 4, "step": 0.5 },
+    "stroke_width": { "value": 2, "min": 1, "max": 3, "step": 0.25 },
+    "radius": { "value": 2, "min": 0, "max": 4, "step": 0.5 }
+  },
+  "style": { "stroke": "currentColor", "fill": "none", "stroke_width": "$stroke_width", "cap": "round", "join": "round" },
+  "entities": [
+    { "id": "left", "type": "arc", "cx": 8, "cy": 9, "r": 4, "start": 135, "end": 360 },
+    { "id": "right", "type": "arc", "cx": 16, "cy": 9, "r": 4, "start": 180, "end": 405 },
+    { "id": "edge_l", "type": "line", "x1": "@left.cx + @left.r * cos(135)", "y1": "@left.cy + @left.r * sin(135)", "x2": 12, "y2": "@left.cy + @left.r * sin(135) + (12 - (@left.cx + @left.r * cos(135)))" },
+    { "id": "edge_r", "type": "line", "x1": "@right.cx + @right.r * cos(45)", "y1": "@right.cy + @right.r * sin(45)", "x2": 12, "y2": "@edge_l.y2" }
+  ]
+}

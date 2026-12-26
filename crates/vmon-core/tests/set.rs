@@ -67,6 +67,10 @@ fn set_canvas_and_new_params() {
     // 往復
     let back = IconSet::from_json_str(&set.to_json_pretty()).unwrap();
     assert_eq!(back, set);
+    // キャンバスの整数は 24.0 ではなく 24 と書く
+    let mut s24 = set.clone();
+    s24.canvas = Some(vmon_core::set::SetCanvas { width: Some(24.0), height: None });
+    assert!(s24.to_json_pretty().contains("\"width\": 24\n") || s24.to_json_pretty().contains("\"width\": 24,"), "{}", s24.to_json_pretty());
 }
 
 #[test]

@@ -151,7 +151,7 @@ fn ser_f64<S: Serializer>(v: f64, s: S) -> Result<S::Ok, S::Error> {
     }
 }
 
-fn ser_opt_f64<S: Serializer>(v: &Option<f64>, s: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn ser_opt_f64<S: Serializer>(v: &Option<f64>, s: S) -> Result<S::Ok, S::Error> {
     match v {
         Some(v) => ser_f64(*v, s),
         None => s.serialize_none(),

@@ -87,6 +87,11 @@ pub struct VectorMonApp {
     pub status: Option<(bool, String, Instant)>,
     pub preview: panels::PreviewCache,
     autosave_due: Option<Instant>,
+    /// 最後の自動保存のときの「未保存」の印（保存して印が消えたら自動保存し直す）。
+    autosaved_dirty: bool,
+    /// 未保存の変更があるまま閉じようとしたときの確認。
+    close_dialog: bool,
+    allow_close: bool,
     last_title: String,
     pub new_param_name: String,
     pub new_kind: String,
@@ -107,7 +112,10 @@ impl VectorMonApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
         setup_style(&cc.egui_ctx);
         let settings = Settings::load();
-        let recipe = storage::load_autosave()
+        let session = storage::load_session();
+        let recipe = session
+            .as_ref()
+            .map(|s| s.recipe.clone())
             .unwrap_or_else(|| Recipe::from_json_str(SAMPLES[0].1).unwrap_or_default());
         let ev = evaluate(&recipe);
         let mut app = Self {
@@ -129,6 +137,9 @@ impl VectorMonApp {
             status: None,
             preview: panels::PreviewCache::default(),
             autosave_due: None,
+            autosaved_dirty: false,
+            close_dialog: false,
+            allow_close: false,
             last_title: String::new(),
             new_param_name: String::new(),
             new_kind: "circle".into(),
@@ -146,6 +157,8 @@ impl VectorMonApp {
         };
         if let Some(p) = initial {
             app.open_path(p);
+        } else if let Some(s) = session {
+            app.restore_session(s);
         }
         app
     }
@@ -516,8 +529,117 @@ impl VectorMonApp {
         if let Some(t) = self.autosave_due
             && (force || Instant::now() >= t)
         {
-            storage::save_autosave(&self.recipe);
+            storage::save_session(&self.session());
             self.autosave_due = None;
+            self.autosaved_dirty = self.dirty;
+        }
+    }
+
+    /// 今の状態を自動保存の形にする。
+    pub fn session(&self) -> storage::Session {
+        storage::Session {
+            path: self.path.clone(),
+            dirty: self.dirty,
+            recipe: self.recipe.clone(),
+            set: self.set.as_ref().map(|st| storage::SetSession {
+                path: st.path.clone(),
+                set: st.set_dirty.then(|| st.set.clone()),
+                icons: st
+                    .icons
+                    .iter()
+                    .zip(&st.icon_dirty)
+                    .filter(|(_, d)| **d)
+                    .filter_map(|(i, _)| i.recipe.clone().ok().map(|r| (i.path.clone(), r)))
+                    .collect(),
+                current: st.current,
+            }),
+        }
+    }
+
+    /// 未保存の変更があるか（開いているレシピか、セットのどこか）。
+    pub fn has_unsaved(&self) -> bool {
+        self.dirty || self.set.as_ref().is_some_and(crate::setview::SetState::any_dirty)
+    }
+
+    /// 前回の自動保存から戻す。未保存の変更がなければファイルから開き直す。
+    fn restore_session(&mut self, s: storage::Session) {
+        let unsaved = s.has_unsaved();
+        if let Some(ss) = s.set {
+            self.restore_set_session(ss);
+            if self.set.is_some() {
+                return;
+            }
+        } else if !unsaved && let Some(p) = &s.path && p.exists() {
+            self.open_path(p.clone());
+            return;
+        }
+        // 単体のレシピ（またはセットが開けなかったとき）: 自動保存の中身をそのファイルのものとして戻す
+        self.path = s.path;
+        self.dirty = s.dirty;
+        if s.dirty {
+            self.set_status(true, "前回の保存していない変更を戻しました（保存するまでファイルは前のままです）");
+        }
+    }
+
+    /// 閉じる前の確認の窓。
+    fn close_window(&mut self, ctx: &egui::Context) {
+        if !self.close_dialog {
+            return;
+        }
+        let mut close = false;
+        let mut cancel = false;
+        egui::Window::new("保存していない変更があります")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                let what = match &self.set {
+                    Some(st) => {
+                        let n = st.icon_dirty.iter().filter(|d| **d).count();
+                        let mut parts = Vec::new();
+                        if n > 0 {
+                            parts.push(format!("アイコン {n} 個"));
+                        }
+                        if st.set_dirty {
+                            parts.push("セットの共通の値".to_string());
+                        }
+                        format!("セットの{}に、保存していない変更があります。", parts.join("と"))
+                    }
+                    None => "開いているレシピに、保存していない変更があります。".into(),
+                };
+                ui.label(what);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("保存して閉じる").clicked() {
+                        self.save(false);
+                        close = !self.has_unsaved();
+                        if !close {
+                            cancel = true;
+                        }
+                    }
+                    if ui.button("保存せずに閉じる").on_hover_text("変更は捨てます（次に開くときはファイルの内容になります）").clicked() {
+                        close = true;
+                        // 捨てた変更を次の起動で戻さないよう、「ファイルを開き直す」だけの自動保存にする
+                        let mut s = self.session();
+                        s.dirty = false;
+                        if let Some(ss) = &mut s.set {
+                            ss.set = None;
+                            ss.icons.clear();
+                        }
+                        storage::save_session(&s);
+                        self.autosave_due = None;
+                    }
+                    if ui.button("やめる").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if close {
+            self.close_dialog = false;
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if cancel {
+            self.close_dialog = false;
         }
     }
 
@@ -895,12 +1017,24 @@ impl eframe::App for VectorMonApp {
         let ctx = ui.ctx().clone();
         self.highlight.clear();
         if ctx.input(|i| i.viewport().close_requested()) {
-            self.autosave_due = Some(Instant::now());
-            self.flush_autosave(true);
+            if !self.allow_close && self.has_unsaved() {
+                // 黙って閉じると、セットのほかのアイコンの変更などが失われる。確かめてから閉じる
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.close_dialog = true;
+            }
+            if !self.allow_close {
+                self.autosave_due = Some(Instant::now());
+                self.flush_autosave(true);
+            }
             self.settings.save();
         }
         self.shortcuts(&ctx);
+        if self.dirty != self.autosaved_dirty && self.autosave_due.is_none() {
+            // 保存して印が消えたとき（など）も自動保存を今の状態にそろえる
+            self.autosave_due = Some(Instant::now());
+        }
         self.flush_autosave(false);
+        self.close_window(&ctx);
         self.update_title(&ctx);
         // ドラッグ中・ホイールを回している間（0.6 秒）は 1 回の Undo にまとめる
         let wheeling = crate::widgets::last_wheel_edit(&ctx).is_some_and(|t| t.elapsed() < Duration::from_millis(600));

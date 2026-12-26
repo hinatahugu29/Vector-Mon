@@ -85,6 +85,46 @@ impl VectorMonApp {
         }
     }
 
+    /// 自動保存からセットを戻す: ファイルから開き、未保存だった変更を重ねる。
+    pub fn restore_set_session(&mut self, ss: crate::storage::SetSession) {
+        if !ss.path.exists() {
+            self.set_status(false, format!("前回のセット {} が見つかりません", ss.path.display()));
+            return;
+        }
+        self.open_set(ss.path.clone());
+        let Some(st) = &mut self.set else { return };
+        let mut n = 0;
+        if let Some(set) = ss.set {
+            st.set = set;
+            st.set_dirty = true;
+            n += 1;
+        }
+        let mut missing = 0;
+        for (p, r) in ss.icons {
+            match st.icons.iter().position(|i| i.path == p) {
+                Some(i) => {
+                    st.icons[i].recipe = Ok(r);
+                    st.icon_dirty[i] = true;
+                    n += 1;
+                }
+                None => missing += 1,
+            }
+        }
+        st.reset_lists();
+        let cur = ss.current.filter(|&c| st.icons.get(c).is_some_and(|i| i.recipe.is_ok()));
+        let first = st.icons.iter().position(|i| i.recipe.is_ok());
+        if let Some(i) = cur.or(first) {
+            self.open_set_icon(i);
+        }
+        if n > 0 {
+            let mut msg = format!("前回の保存していない変更を戻しました（{n} 件。保存するまでファイルは前のままです）");
+            if missing > 0 {
+                msg += &format!("。セットから外れていて戻せなかったアイコンが {missing} 個あります");
+            }
+            self.set_status(missing == 0, msg);
+        }
+    }
+
     /// セットのアイコン i を編集対象にする（Undo の履歴はアイコンごとに区切る）。
     pub fn open_set_icon(&mut self, i: usize) {
         let Some(st) = &mut self.set else { return };

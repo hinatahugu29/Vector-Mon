@@ -1,0 +1,18 @@
+{
+  "format": "vector-mon/set",
+  "version": 1,
+  "name": "日常のアイコン",
+  "canvas": { "width": 24, "height": 24 },
+  "parameters": {
+    "padding": { "value": 2, "min": 0, "max": 4, "step": 0.5 },
+    "stroke_width": { "value": 2, "min": 1, "max": 3, "step": 0.25 },
+    "radius": { "value": 2, "min": 0, "max": 4, "step": 0.5 }
+  },
+  "icons": [
+    "essentials/menu.json", "essentials/calendar.json", "essentials/clock.json", "essentials/bell.json",
+    "essentials/user.json", "essentials/mail.json", "essentials/lock.json", "essentials/trash.json",
+    "essentials/download.json", "essentials/upload.json", "essentials/file.json", "essentials/image.json",
+    "essentials/camera.json", "essentials/heart.json", "essentials/pencil.json", "essentials/eye.json",
+    "essentials/play.json", "essentials/battery.json", "essentials/wifi.json", "essentials/info.json"
+  ]
+}

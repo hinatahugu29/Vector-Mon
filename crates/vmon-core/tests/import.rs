@@ -91,6 +91,8 @@ fn path_arcs_and_curves() {
   <path d="M4 4 C 4 10, 10 10, 10 4 Z"/>
   <path d="M2 20 L8 20 A 3 3 0 0 1 14 20"/>
   <path d="M2 2 A 4 2 0 0 1 10 2"/>
+  <path d="M2 8 A 4 2 30 0 1 10 8"/>
+  <g transform="translate(1 1) scale(2 1)"><path d="M2 2 A 4 2 0 0 1 10 2"/></g>
 </svg>"##;
     let im = from_svg(svg, "t").unwrap();
     let r = &im.recipe;
@@ -103,11 +105,29 @@ fn path_arcs_and_curves() {
     let b = &r.entities[1];
     assert_eq!(b.kind, "arc");
     assert_eq!((lit(&b.start), lit(&b.end)), (180.0, 360.0));
-    // 曲線と、直線につながった円弧、楕円の円弧は折れ線
+    // 曲線と、直線につながった円弧、傾いた楕円の円弧は折れ線
     assert_eq!(r.entities[2].kind, "polyline");
     assert!(r.entities[2].closed);
     assert_eq!(r.entities[3].kind, "polyline");
-    assert_eq!(r.entities[4].kind, "polyline");
+    // 楕円の円弧 1 本（軸が縦横）は楕円の円弧: 中心 (6,2)、上半分（180° → 360°）
+    let e = &r.entities[4];
+    assert_eq!(e.kind, "ellipse");
+    assert_eq!((lit(&e.cx), lit(&e.cy), lit(&e.rx), lit(&e.ry)), (6.0, 2.0, 4.0, 2.0));
+    assert_eq!((lit(&e.start), lit(&e.end)), (180.0, 360.0));
+    // 形も同じ: 端の点 (2,2)・(10,2) と、てっぺん (6,0) を通る
+    let ev = evaluate(r);
+    let Ok(ee) = &ev.entities[4] else { panic!() };
+    let path = vmon_core::render::geom_path(&ee.geom).expect("path");
+    let pts: Vec<(f32, f32)> = path.points().iter().map(|q| (q.x, q.y)).collect();
+    for (x, y) in [(2.0f32, 2.0f32), (10.0, 2.0), (6.0, 0.0)] {
+        assert!(pts.iter().any(|q| (q.0 - x).abs() < 1e-3 && (q.1 - y).abs() < 1e-3), "({x},{y}) {pts:?}");
+    }
+    assert_eq!(r.entities[5].kind, "polyline");
+    // 縦横の拡大の付いた楕円の円弧も楕円の円弧のまま（中心 (13,3)、半径 8 と 2）
+    let g = &r.entities[6];
+    assert_eq!(g.kind, "ellipse");
+    assert_eq!((lit(&g.cx), lit(&g.cy), lit(&g.rx), lit(&g.ry)), (13.0, 3.0, 8.0, 2.0));
+    assert_eq!((lit(&g.start), lit(&g.end)), (180.0, 360.0));
     let notes = im.notes.join("\n");
     assert!(notes.contains("曲線"), "{notes}");
     assert!(notes.contains("楕円の円弧"), "{notes}");

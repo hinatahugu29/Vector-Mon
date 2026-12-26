@@ -25,6 +25,34 @@ pub struct SolveReport {
 
 type Var = (usize, String);
 
+/// 解いた値を、拘束を満たす範囲で粗い刻みに丸める。粗い順に試し、拘束が崩れない最初の刻みを取る。
+/// 円周上の点のように無理数になる値は、どの刻みでも崩れるので 4 桁のまま残る。
+fn nicen(recipe: &mut Recipe, pinned: &[Var], vars: &[Var], x0: &[f64]) {
+    const STEPS: [f64; 6] = [1.0, 0.5, 0.25, 0.1, 0.05, 0.01];
+    let mut fixed: Vec<Var> = pinned.to_vec();
+    for k in 0..vars.len() {
+        let cur = round4(get(recipe, &vars[k]));
+        if (cur - x0[k]).abs() > 1e-9 {
+            for step in STEPS {
+                let cand = round4((cur / step).round() * step);
+                if (cand - cur).abs() <= 1e-9 {
+                    break;
+                }
+                // この値を切りのよい値に決め、ほかの（まだ決めていない）値で拘束を満たし直す
+                let backup = recipe.clone();
+                set(recipe, &vars[k], cand);
+                let mut pins = fixed.clone();
+                pins.push(vars[k].clone());
+                if solve_inner(recipe, &pins, false).solved {
+                    break;
+                }
+                *recipe = backup;
+            }
+        }
+        fixed.push(vars[k].clone());
+    }
+}
+
 fn collect_vars(recipe: &Recipe, pinned: &[Var]) -> Vec<Var> {
     let mut ents = Vec::new();
     let mut seen = HashSet::new();
@@ -116,6 +144,10 @@ pub(crate) fn solve_linear(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<
 
 /// 拘束を満たすように数値の寸法を動かす。`pinned` は動かさない項目（ドラッグ中の点など）。
 pub fn solve(recipe: &mut Recipe, pinned: &[Var]) -> SolveReport {
+    solve_inner(recipe, pinned, true)
+}
+
+fn solve_inner(recipe: &mut Recipe, pinned: &[Var], nice: bool) -> SolveReport {
     // 判定できる拘束と残差の個数
     let mut shape = Vec::new();
     {
@@ -229,6 +261,14 @@ pub fn solve(recipe: &mut Recipe, pinned: &[Var]) -> SolveReport {
     let rf = residual_vector(recipe, &shape);
     report.after = max_abs(&rf);
     if report.after <= TOLERANCE {
+        // 拘束を満たしたまま、変わった値をなるべく切りのよい刻みにそろえる（3.7293 より 3.75 や 4 がうれしい）
+        if nice {
+            nicen(recipe, pinned, &vars, &x0);
+            for (k, v) in vars.iter().enumerate() {
+                x[k] = get(recipe, v);
+            }
+            report.after = max_abs(&residual_vector(recipe, &shape));
+        }
         for (k, v) in vars.iter().enumerate() {
             let new = round4(x[k]);
             if (new - x0[k]).abs() > 1e-9 {

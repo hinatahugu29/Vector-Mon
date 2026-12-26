@@ -280,7 +280,41 @@ fn solver_satisfies_simple_constraints_minimally() {
     assert!((lit(&r.entities[0].x2) - 20.0).abs() < 0.5);
     // 円の上側（y = 9）か下側（y = 15）に接する
     let y = lit(&r.entities[0].y1);
-    assert!((y - 9.0).abs() < 1e-3 || (y - 15.0).abs() < 1e-3, "{y}");
+    // 解いたあと切りのよい値にそろえるので、ちょうど 9 か 15 になる
+    assert!(y == 9.0 || y == 15.0, "{y}");
+}
+
+/// 解いた値は、拘束を満たす範囲で切りのよい刻みにそろう（3.7293 のような値を残さない）。
+/// 一緒に動く値（線の両端）は、1 つを決めてから残りで満たし直す。
+#[test]
+fn solver_prefers_round_values() {
+    let mut r = Recipe::default();
+    let mut a = Entity::new_default("line", "a".into());
+    (a.x1, a.y1, a.x2, a.y2) = (Some(Num::Lit(2.0)), Some(Num::Lit(4.0)), Some(Num::Lit(12.0)), Some(Num::Lit(4.0)));
+    a.lock = vec!["x1".into(), "y1".into(), "x2".into(), "y2".into()];
+    let mut b = Entity::new_default("line", "b".into());
+    (b.x1, b.y1, b.x2, b.y2) = (Some(Num::Lit(3.0)), Some(Num::Lit(10.0)), Some(Num::Lit(10.3)), Some(Num::Lit(13.3)));
+    r.entities = vec![a, b];
+    r.constraints = vec![
+        Constraint { kind: "horizontal".into(), a: Some("b".into()), enabled: true, ..Default::default() },
+        Constraint { kind: "equal".into(), a: Some("a".into()), b: Some("b".into()), enabled: true, ..Default::default() },
+    ];
+    let rep = solve(&mut r, &[]);
+    assert!(rep.solved, "{rep:?}");
+    assert_clean(&r);
+    let b = &r.entities[1];
+    let vals: Vec<f64> = [&b.x1, &b.y1, &b.x2, &b.y2]
+        .iter()
+        .map(|n| match n {
+            Some(Num::Lit(v)) => *v,
+            _ => f64::NAN,
+        })
+        .collect();
+    // どれも 0.25 刻み以上にそろう
+    for v in &vals {
+        assert!(((v * 4.0).round() - v * 4.0).abs() < 1e-9, "{vals:?}");
+    }
+    assert!((vals[1] - vals[3]).abs() < 1e-9 && ((vals[2] - vals[0]).abs() - 10.0).abs() < 1e-9, "{vals:?}");
 }
 
 #[test]

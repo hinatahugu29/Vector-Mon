@@ -1,0 +1,16 @@
+{
+  "format": "vector-mon/recipe",
+  "version": 1,
+  "name": "目",
+  "canvas": { "width": 24, "height": 24, "padding": "$padding" },
+  "parameters": {
+    "padding": { "value": 2, "min": 0, "max": 4, "step": 0.5 },
+    "stroke_width": { "value": 2, "min": 1, "max": 3, "step": 0.25 },
+    "radius": { "value": 2, "min": 0, "max": 4, "step": 0.5 }
+  },
+  "style": { "stroke": "currentColor", "fill": "none", "stroke_width": "$stroke_width", "cap": "round", "join": "round" },
+  "entities": [
+    { "id": "outline", "type": "ellipse", "cx": 12, "cy": 12, "rx": "12 - $padding", "ry": 6 },
+    { "id": "pupil", "type": "circle", "cx": 12, "cy": 12, "r": 3 }
+  ]
+}

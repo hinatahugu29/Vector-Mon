@@ -947,10 +947,38 @@ fn param_row(ui: &mut egui::Ui, app: &mut VectorMonApp, i: usize, prev: Option<u
         .on_hover_text("見出しを付ける・外す");
         if shared == Some(true) {
             ui.label(RichText::new(&prm.name).monospace().strong());
-        } else if let Some(s) = text_field(ui, ("param_name", i), &prm.name, 84.0, "")
+            ui.label(RichText::new("セット").color(COLOR_SET).small())
+                .on_hover_text("セット共通のパラメータ。変えるとセットの全アイコンに反映されます");
+        } else if let Some(s) = text_field(ui, ("param_name", i), &prm.name, 110.0, "")
             && s.trim() != prm.name
         {
             acts.rename = Some((prm.name.clone(), s.trim().to_string()));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let field = NumField::new(ui, ("param", i), &prm.value, 70.0).step(prm.step).range(prm.min, prm.max);
+            if let Some(NumEdit { value: n, gesture }) = field.show(ui) {
+                let key = format!("param-num-{i}");
+                app.edit(gesture.then_some(key.as_str()), |r| r.parameters.0[i].value = n);
+            }
+        });
+    });
+    // 2 行目: スライダー（式なら評価値）と、並べ替え・削除・共通の切り替え
+    ui.horizontal(|ui| {
+        match prm.value {
+            Num::Lit(mut v) => {
+                let lo = prm.min.unwrap_or(0.0_f64.min(v));
+                let hi = prm.max.unwrap_or((v * 2.0).max(lo + 1.0).max(24.0));
+                let step = prm.step.unwrap_or(0.0);
+                let resp = ui.add(egui::Slider::new(&mut v, lo..=hi).step_by(step).show_value(false));
+                if resp.changed() {
+                    let key = format!("param-slider-{i}");
+                    app.edit(Some(&key), |r| r.parameters.0[i].value = Num::lit(v));
+                }
+            }
+            Num::Expr(_) => {
+                ui.label(RichText::new("式").color(COLOR_EXPR).small());
+                value_label(ui, evaluated);
+            }
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             match shared {
@@ -958,7 +986,6 @@ fn param_row(ui: &mut egui::Ui, app: &mut VectorMonApp, i: usize, prev: Option<u
                     if ui.small_button("個別に").on_hover_text("セット共通から外し、このアイコンだけの値にする（ほかのアイコンは自分のレシピの値に戻る）").clicked() {
                         acts.share = Some((prm.name.clone(), false));
                     }
-                    ui.label(RichText::new("セット").color(COLOR_SET).small());
                 }
                 Some(false) => {
                     if ui.small_button("共通に").on_hover_text("この値をセット共通にする（同じ名前のパラメータを持つアイコンはこの値になる）").clicked() {
@@ -980,29 +1007,6 @@ fn param_row(ui: &mut egui::Ui, app: &mut VectorMonApp, i: usize, prev: Option<u
             if ui.add_enabled(prev.is_some(), egui::Button::new("↑").small()).on_hover_text("上へ").clicked() {
                 acts.moved = prev.map(|j| (i, j));
             }
-            let field = NumField::new(ui, ("param", i), &prm.value, 64.0).step(prm.step).range(prm.min, prm.max);
-            if let Some(NumEdit { value: n, gesture }) = field.show(ui) {
-                let key = format!("param-num-{i}");
-                app.edit(gesture.then_some(key.as_str()), |r| r.parameters.0[i].value = n);
-            }
         });
     });
-    match prm.value {
-        Num::Lit(mut v) => {
-            let lo = prm.min.unwrap_or(0.0_f64.min(v));
-            let hi = prm.max.unwrap_or((v * 2.0).max(lo + 1.0).max(24.0));
-            let step = prm.step.unwrap_or(0.0);
-            let resp = ui.add(egui::Slider::new(&mut v, lo..=hi).step_by(step).show_value(false));
-            if resp.changed() {
-                let key = format!("param-slider-{i}");
-                app.edit(Some(&key), |r| r.parameters.0[i].value = Num::lit(v));
-            }
-        }
-        Num::Expr(_) => {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("式").color(COLOR_EXPR).small());
-                value_label(ui, evaluated);
-            });
-        }
-    }
 }

@@ -115,6 +115,20 @@ fn extra_handles(recipe: &Recipe, ee: &crate::eval::EntityEval, entity: usize) -
     let e = &recipe.entities[entity];
     let base = ee.geom.base();
     let mut v = Vec::new();
+    // 楕円の円弧: 開始角・終了角の点（角度は中心からの向きなので、その向きの線と楕円の交点）
+    if e.kind == "ellipse"
+        && let Geom::Ellipse { c, rx, ry } = base
+    {
+        for key in ["start", "end"] {
+            if e.field(key).is_some()
+                && let Some(deg) = ee.value(key)
+            {
+                let (s, co) = deg.to_radians().sin_cos();
+                let k = 1.0 / ((co / rx).powi(2) + (s / ry).powi(2)).sqrt().max(1e-12);
+                v.push(mk(recipe, entity, key, p(c.x + co * k, c.y + s * k), HandleKind::ArcAngle { key: key.into() }, &[key]));
+            }
+        }
+    }
     for key in ["trim_start", "trim_end"] {
         if e.field(key).is_some()
             && let Some(t) = ee.value(key)
@@ -347,7 +361,8 @@ pub fn drag_handle(
             }
         }
         HandleKind::ArcAngle { key } => {
-            if let Some((c, _)) = ee.geom.as_circle() {
+            let c = ee.geom.as_circle().map(|(c, _)| c).or_else(|| Some(p(ee.value("cx")?, ee.value("cy")?)));
+            if let Some(c) = c {
                 let mut a = (to.y - c.y).atan2(to.x - c.x).to_degrees();
                 let old = ee.value(key).unwrap_or(0.0);
                 // 元の値に近い表現（±360）を選ぶ

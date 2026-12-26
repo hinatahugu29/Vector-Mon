@@ -80,11 +80,48 @@ impl Settings {
     }
 }
 
-pub fn load_autosave() -> Option<Recipe> {
+/// 自動保存の中身: 編集中のレシピと、そのファイル・未保存かどうか、開いていたセットの未保存の変更。
+///
+/// 落ちたあとに起動すると、ファイルとのつながりと「未保存」の印ごと戻す。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Session {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    #[serde(default)]
+    pub dirty: bool,
+    pub recipe: Recipe,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<SetSession>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetSession {
+    pub path: PathBuf,
+    /// セットのファイルに未保存の変更があればその中身。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<vmon_core::set::IconSet>,
+    /// 未保存の変更があるアイコン（レシピのファイルと中身）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub icons: Vec<(PathBuf, Recipe)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<usize>,
+}
+
+impl Session {
+    pub fn has_unsaved(&self) -> bool {
+        self.dirty || self.set.as_ref().is_some_and(|s| s.set.is_some() || !s.icons.is_empty())
+    }
+}
+
+/// 自動保存を読む。前の版の自動保存（レシピだけ）も読む。
+pub fn load_session() -> Option<Session> {
     let path = config_dir()?.join("autosave.json");
     let text = std::fs::read_to_string(&path).ok()?;
+    if let Ok(s) = serde_json::from_str::<Session>(&text) {
+        return Some(s);
+    }
     match Recipe::from_json_str(&text) {
-        Ok(r) => Some(r),
+        Ok(recipe) => Some(Session { path: None, dirty: false, recipe, set: None }),
         Err(_) => {
             backup_corrupt(&path);
             None
@@ -92,8 +129,10 @@ pub fn load_autosave() -> Option<Recipe> {
     }
 }
 
-pub fn save_autosave(recipe: &Recipe) {
-    if let Some(path) = config_dir().map(|d| d.join("autosave.json")) {
-        let _ = vmon_core::write_atomic(&path, recipe.to_json_pretty().as_bytes());
+pub fn save_session(s: &Session) {
+    if let Some(path) = config_dir().map(|d| d.join("autosave.json"))
+        && let Ok(json) = serde_json::to_string_pretty(s)
+    {
+        let _ = vmon_core::write_atomic(&path, json.as_bytes());
     }
 }

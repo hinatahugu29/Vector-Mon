@@ -336,6 +336,50 @@ enum Part {
     Poly(Vec<P>, bool),
     /// 円弧 1 本: 中心・半径・開始角・終了角（時計回り）。
     Arc(P, f64, f64, f64),
+    /// 楕円の円弧 1 本（軸が縦横のもの）: 中心・横半径・縦半径・開始角・終了角（中心からの向き、時計回り）。
+    EArc(P, f64, f64, f64, f64),
+}
+
+/// 楕円の円弧（軸が縦横のもの）を、中心・半径と、中心から見た向きの開始角・終了角にする。傾いたものは None。
+fn elliptic_lone(p1: P, p2: P, rx: f64, ry: f64, rot: f64, large: bool, sweep: bool) -> Option<(P, f64, f64, f64, f64)> {
+    let m = rot.rem_euclid(180.0);
+    if m > 1e-9 && (180.0 - m) > 1e-9 {
+        return None;
+    }
+    let (mut rx, mut ry) = (rx.abs(), ry.abs());
+    if rx < 1e-12 || ry < 1e-12 || p1.dist(p2) < 1e-12 {
+        return None;
+    }
+    let x1 = (p1.x - p2.x) / 2.0;
+    let y1 = (p1.y - p2.y) / 2.0;
+    let lam = x1 * x1 / (rx * rx) + y1 * y1 / (ry * ry);
+    if lam > 1.0 {
+        rx *= lam.sqrt();
+        ry *= lam.sqrt();
+    }
+    let num = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1;
+    let den = rx * rx * y1 * y1 + ry * ry * x1 * x1;
+    let k = (num / den).max(0.0).sqrt() * if large == sweep { -1.0 } else { 1.0 };
+    let c = pt(k * rx * y1 / ry + (p1.x + p2.x) / 2.0, -k * ry * x1 / rx + (p1.y + p2.y) / 2.0);
+    let a1 = deg((p1.y - c.y).atan2(p1.x - c.x));
+    let a2 = deg((p2.y - c.y).atan2(p2.x - c.x));
+    let (s, mut e) = if sweep { (a1, a2) } else { (a2, a1) };
+    while e <= s + 1e-9 {
+        e += 360.0;
+    }
+    Some((c, rx, ry, s, e))
+}
+
+/// 楕円の、中心から見た向き s〜e（度、時計回り）の部分を点列にする。
+fn flatten_ellipse_dir(c: P, rx: f64, ry: f64, s: f64, e: f64) -> Vec<P> {
+    let n = (((e - s) / 10.0).ceil() as usize).max(2);
+    (0..=n)
+        .map(|i| {
+            let (sn, co) = (s + (e - s) * i as f64 / n as f64).to_radians().sin_cos();
+            let k = 1.0 / ((co / rx).powi(2) + (sn / ry).powi(2)).sqrt();
+            pt(c.x + co * k, c.y + sn * k)
+        })
+        .collect()
 }
 
 fn deg(v: f64) -> f64 {
@@ -454,7 +498,7 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
     let mut parts: Vec<Part> = Vec::new();
     let mut pts: Vec<P> = Vec::new();
     // 今の部分が「M + 円弧 1 本」だけかどうか
-    let mut lone_arc: Option<(P, f64, f64, f64)> = None;
+    let mut lone_arc: Option<(P, f64, f64, f64, f64)> = None;
     let mut segs = 0usize;
     // 今の部分にある（円の）円弧の数
     let mut arcs = 0usize;
@@ -462,9 +506,9 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
     let mut p = pt(0.0, 0.0);
     let mut start = p;
     let mut last_ctrl: Option<P> = None;
-    let flush = |pts: &mut Vec<P>, parts: &mut Vec<Part>, closed: bool, lone: &mut Option<(P, f64, f64, f64)>, segs: usize| {
-        if let (Some((c, r, s, e)), 1) = (lone.take(), segs) {
-            parts.push(Part::Arc(c, r, s, e));
+    let flush = |pts: &mut Vec<P>, parts: &mut Vec<Part>, closed: bool, lone: &mut Option<(P, f64, f64, f64, f64)>, segs: usize| {
+        if let (Some((c, rx, ry, s, e)), 1) = (lone.take(), segs) {
+            parts.push(if (rx - ry).abs() <= 1e-9 * rx.max(1.0) { Part::Arc(c, rx, s, e) } else { Part::EArc(c, rx, ry, s, e) });
         } else if pts.len() >= 2 {
             parts.push(Part::Poly(std::mem::take(pts), closed));
         }
@@ -567,7 +611,7 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
                         Some((c, r, s, e)) => {
                             arcs += 1;
                             if segs == 0 && pts.len() == 1 {
-                                lone_arc = Some((c, r, s, e));
+                                lone_arc = Some((c, r, r, s, e));
                             }
                             let mut f = flatten_arc(c, r, s, e);
                             if !sweep {
@@ -577,8 +621,17 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
                         }
                         None => {
                             pts.extend(flatten_elliptic(p, end, a[0], a[1], a[2], large, sweep).into_iter().skip(1));
-                            notes.add("楕円の円弧は折れ線で近似しました".into());
-                            segs += 1;
+                            match elliptic_lone(p, end, a[0], a[1], a[2], large, sweep) {
+                                // M + 楕円の円弧 1 本なら、楕円の円弧（start・end）として読む
+                                Some(le) if segs == 0 && pts.len() > 1 && lone_arc.is_none() && start.dist(p) < 1e-12 => {
+                                    arcs += 1;
+                                    lone_arc = Some(le);
+                                }
+                                _ => {
+                                    notes.add("傾いた・ほかの線とつながった楕円の円弧は折れ線で近似しました".into());
+                                    segs += 1;
+                                }
+                            }
                         }
                     }
                     p = end;
@@ -869,6 +922,37 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
                                     ..Default::default()
                                 });
                             }
+                        }
+                        Part::EArc(c0, rx0, ry0, s0, e0) if tf.b.abs() < 1e-12 && tf.c.abs() < 1e-12 && tf.a > 0.0 && tf.d > 0.0 => {
+                            // 縦横の拡大と移動だけ: 中心から見た向きは、縦横の比の分だけ変わる
+                            let ang = |deg: f64| {
+                                let (sn, co) = deg.to_radians().sin_cos();
+                                (tf.d * sn).atan2(tf.a * co).to_degrees()
+                            };
+                            let (mut s, mut e) = (ang(s0), ang(e0));
+                            while e <= s + 1e-9 {
+                                e += 360.0;
+                            }
+                            if s < 0.0 {
+                                s += 360.0;
+                                e += 360.0;
+                            }
+                            let c = tf.ap(c0);
+                            ents.push(Entity {
+                                kind: "ellipse".into(),
+                                cx: Some(r2(c.x)),
+                                cy: Some(r2(c.y)),
+                                rx: Some(r2(rx0 * tf.a)),
+                                ry: Some(r2(ry0 * tf.d)),
+                                start: Some(r2(s)),
+                                end: Some(r2(e)),
+                                ..Default::default()
+                            });
+                        }
+                        Part::EArc(c, rx, ry, s, e) => {
+                            let pts: Vec<P> = flatten_ellipse_dir(c, rx, ry, s, e).iter().map(|p| tf.ap(*p)).collect();
+                            notes.add("傾きのある変換の付いた楕円の円弧は折れ線で近似しました".into());
+                            ents.push(poly(&pts, false));
                         }
                         Part::Arc(c, r, s, e) => {
                             let pts: Vec<P> = flatten_arc(c, r, s, e).iter().map(|p| tf.ap(*p)).collect();

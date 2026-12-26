@@ -229,6 +229,26 @@ fn elliptical_arc_from_start_end() {
     assert!(matches!(geom(&full, 0), Geom::Ellipse { .. }));
 }
 
+/// 楕円の円弧は、開始角・終了角の点をキャンバスで動かせる（点は楕円の上）。
+#[test]
+fn elliptical_arc_angle_handles() {
+    use vmon_core::edit::{drag_handle, handles};
+    let mut r = recipe(r#"{ "id": "e", "type": "ellipse", "cx": 12, "cy": 12, "rx": 8, "ry": 4, "start": 0, "end": 90 }"#);
+    let ev = evaluate(&r);
+    let hs = handles(&r, &ev, 0);
+    let start = hs.iter().find(|h| h.name == "start").expect("開始角の点");
+    let end = hs.iter().find(|h| h.name == "end").expect("終了角の点");
+    assert!(start.pos.dist(p(20.0, 12.0)) < 1e-9, "{:?}", start.pos);
+    assert!(end.pos.dist(p(12.0, 16.0)) < 1e-9, "{:?}", end.pos);
+    // 終了角の点を左（180°の向き）へ動かす → end = 180
+    let end = end.clone();
+    drag_handle(&mut r, &ev, &end, p(2.0, 12.3), Some(0.5));
+    assert_eq!(r.entities[0].end, Some(Num::Lit(180.0)));
+    // 書いていない楕円には出さない
+    let plain = recipe(r#"{ "id": "e", "type": "ellipse", "cx": 12, "cy": 12, "rx": 8, "ry": 4 }"#);
+    assert!(!handles(&plain, &evaluate(&plain), 0).iter().any(|h| h.name == "start" || h.name == "end"));
+}
+
 #[test]
 fn per_corner_rounding() {
     use vmon_core::edit::{HandleKind, drag_handle, handles};
