@@ -672,6 +672,100 @@ impl Recipe {
             .find(|id| self.entity_index(id).is_none())
             .unwrap_or_else(|| base.to_string())
     }
+
+    /// レシピ中のすべての式（文字列の値）に `f` を適用する。
+    pub fn for_each_expr_mut(&mut self, mut f: impl FnMut(&mut String)) {
+        let mut visit = |n: &mut Num| {
+            if let Num::Expr(s) = n {
+                f(s);
+            }
+        };
+        for n in [&mut self.canvas.width, &mut self.canvas.height, &mut self.canvas.padding] {
+            visit(n);
+        }
+        for p in &mut self.parameters.0 {
+            visit(&mut p.value);
+        }
+        if let Some(n) = self.style.stroke_width.as_mut() {
+            visit(n);
+        }
+        for e in &mut self.entities {
+            for key in e.field_keys() {
+                if let Some(mut n) = e.field(&key).cloned() {
+                    visit(&mut n);
+                    e.set_field(&key, n);
+                }
+            }
+            if let Some(n) = e.style.stroke_width.as_mut() {
+                visit(n);
+            }
+        }
+        for c in &mut self.constraints {
+            for n in [c.value.as_mut(), c.at.as_mut()].into_iter().flatten() {
+                visit(n);
+            }
+        }
+        for m in &mut self.modifiers {
+            for n in [m.at.as_mut(), m.count.as_mut(), m.cx.as_mut(), m.cy.as_mut(), m.step.as_mut()]
+                .into_iter()
+                .flatten()
+            {
+                visit(n);
+            }
+        }
+    }
+
+    /// 図形の id を変え、式（`@old.`）・拘束（`old` / `old.点`）・モディファイアの参照も書き換える。
+    /// 書き換えた参照の数を返す。新しい id が使われていれば何もしない（None）。
+    pub fn rename_entity(&mut self, old: &str, new: &str) -> Option<usize> {
+        if old == new || new.is_empty() || self.entity_index(new).is_some() {
+            return None;
+        }
+        let i = self.entity_index(old)?;
+        self.entities[i].id = new.to_string();
+        let mut count = 0;
+        let pat = format!("@{old}.");
+        let rep = format!("@{new}.");
+        self.for_each_expr_mut(|s| {
+            // `@old.` の直前が英数字でないこと（`@xold.` を誤って置換しない）は '@' で保証される
+            let n = s.matches(&pat).count();
+            if n > 0 {
+                *s = s.replace(&pat, &rep);
+                count += n;
+            }
+        });
+        let fix = |r: &mut Option<String>, count: &mut usize| {
+            if let Some(s) = r {
+                if s == old {
+                    *s = new.to_string();
+                    *count += 1;
+                } else if let Some(rest) = s.strip_prefix(&format!("{old}.")) {
+                    *s = format!("{new}.{rest}");
+                    *count += 1;
+                }
+            }
+        };
+        for c in &mut self.constraints {
+            fix(&mut c.a, &mut count);
+            fix(&mut c.b, &mut count);
+        }
+        for m in &mut self.modifiers {
+            for id in &mut m.entities {
+                if id == old {
+                    *id = new.to_string();
+                    count += 1;
+                }
+            }
+        }
+        Some(count)
+    }
+
+    /// 図形 id を参照している箇所の数（式・拘束・モディファイア）。
+    pub fn reference_count(&self, id: &str) -> usize {
+        let mut probe = self.clone();
+        let tmp = "__vmon_probe__";
+        probe.entity_index(id).map_or(0, |_| probe.rename_entity(id, tmp).unwrap_or(0))
+    }
 }
 
 #[cfg(test)]

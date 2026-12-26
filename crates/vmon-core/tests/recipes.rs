@@ -297,3 +297,20 @@ fn solver_reverts_when_impossible() {
     let ev = evaluate(&r);
     assert!(ev.constraints.iter().any(|c| c.state == ConstraintState::Violated));
 }
+
+#[test]
+fn rename_updates_all_references() {
+    let mut r = sample(1);
+    assert_eq!(r.reference_count("lens"), 6); // 式 4 + 拘束 2
+    let n = r.rename_entity("lens", "glass").unwrap();
+    assert_eq!(n, 6);
+    assert_clean(&r);
+    assert!(r.to_json_pretty().contains("@glass.cx"));
+    assert!(!r.to_json_pretty().contains("lens\""));
+    // 既存の id には変えない
+    assert_eq!(r.rename_entity("glass", "handle"), None);
+    let mut g = sample(2);
+    g.rename_entity("tooth", "cog").unwrap();
+    assert_eq!(g.modifiers[0].entities, ["cog"]);
+    assert_clean(&g);
+}

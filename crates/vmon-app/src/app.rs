@@ -398,11 +398,19 @@ impl VectorMonApp {
 
     pub fn delete_entity(&mut self, i: usize) {
         let id = self.recipe.entities[i].id.clone();
+        let refs = self.recipe.reference_count(&id);
         self.edit(None, |r| {
             r.entities.remove(i);
         });
         self.selected = None;
-        self.set_status(true, format!("図形「{id}」を削除しました（参照していた式や拘束はエラー・未評価になります）"));
+        if refs > 0 {
+            self.set_status(
+                false,
+                format!("図形「{id}」を削除しました。参照していた {refs} か所はエラー・未評価になります（元に戻すで復元できます）"),
+            );
+        } else {
+            self.set_status(true, format!("図形「{id}」を削除しました"));
+        }
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {

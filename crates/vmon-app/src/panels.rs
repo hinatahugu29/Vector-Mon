@@ -355,8 +355,17 @@ fn inspector(app: &mut VectorMonApp, ui: &mut egui::Ui, i: usize) {
             && !s.trim().is_empty()
         {
             let s = s.trim().to_string();
-            app.edit(None, |r| r.entities[i].id = s);
-            app.set_status(true, "id を変えました（他の式・拘束の参照は自動では書き換えません）");
+            let valid = s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            let old = e.id.clone();
+            if !valid {
+                app.set_status(false, "id は英数字と _ だけにしてください");
+            } else if app.recipe.entity_index(&s).is_some() {
+                app.set_status(false, format!("id「{s}」はすでに使われています"));
+            } else {
+                let mut n = 0;
+                app.edit(None, |r| n = r.rename_entity(&old, &s).unwrap_or(0));
+                app.set_status(true, format!("id を「{old}」から「{s}」に変え、参照 {n} か所を書き換えました"));
+            }
         }
         ui.label(RichText::new(kind_label(&e.kind)).color(COLOR_DIM));
     });
