@@ -347,9 +347,14 @@ impl VectorMonApp {
             .and_then(|t| Recipe::from_ai_text(&t))
         {
             Ok(r) => {
+                let unknown = r.unknown_fields();
                 self.replace_recipe(r);
                 self.dirty = false;
-                self.set_status(true, format!("{} を開きました", p.display()));
+                if unknown.is_empty() {
+                    self.set_status(true, format!("{} を開きました", p.display()));
+                } else {
+                    self.set_status(true, format!("{} を開きました。このアプリの知らない項目（{}）は、保存してもそのまま残します", p.display(), unknown.join("、")));
+                }
                 self.settings.last_path = Some(p.clone());
                 self.path = Some(p);
                 self.canvas.reset_view();

@@ -38,6 +38,9 @@ pub struct IconSet {
     /// アイコンのレシピ（セットのファイルからの相対パス）。
     #[serde(default)]
     pub icons: Vec<String>,
+    /// 知らない項目（そのまま残す）。
+    #[serde(flatten, default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra: crate::recipe::Extra,
 }
 
 impl Default for IconSet {
@@ -50,6 +53,7 @@ impl Default for IconSet {
             parameters: Params::default(),
             colors: BTreeMap::new(),
             icons: Vec::new(),
+            extra: BTreeMap::new(),
         }
     }
 }

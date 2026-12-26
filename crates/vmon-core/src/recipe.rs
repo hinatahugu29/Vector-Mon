@@ -362,6 +362,9 @@ pub struct Entity {
     /// 拘束ソルバーに動かさせない項目（例: `["x", "y"]`）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lock: Vec<String>,
+    /// 知らない項目（そのまま残す）。
+    #[serde(flatten, default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra: Extra,
 }
 
 impl Entity {
@@ -680,6 +683,9 @@ pub struct Constraint {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// 知らない項目（そのまま残す）。
+    #[serde(flatten, default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra: Extra,
 }
 
 /// モディファイアの種類（MVP で生成できるもの）。
@@ -716,7 +722,13 @@ pub struct Modifier {
     /// subtract / intersect: true なら型の図形も描く（既定は描かない）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep: Option<bool>,
+    /// 知らない項目（そのまま残す）。
+    #[serde(flatten, default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra: Extra,
 }
+
+/// このアプリの知らない項目（新しい版のアプリが足した項目など）。読んだまま持ち、保存でそのまま書き戻す。
+pub type Extra = std::collections::BTreeMap<String, serde_json::Value>;
 
 pub const RECIPE_FORMAT: &str = "vector-mon/recipe";
 
@@ -743,6 +755,9 @@ pub struct Recipe {
     pub constraints: Vec<Constraint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modifiers: Vec<Modifier>,
+    /// 知らない項目（そのまま残す）。
+    #[serde(flatten, default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra: Extra,
 }
 
 impl Default for Recipe {
@@ -782,6 +797,7 @@ impl Default for Recipe {
             entities: Vec::new(),
             constraints: Vec::new(),
             modifiers: Vec::new(),
+            extra: Extra::new(),
         }
     }
 }
@@ -792,6 +808,21 @@ impl Recipe {
     }
     fn default_version() -> u32 {
         1
+    }
+
+    /// このアプリの知らない項目の一覧（`項目` や `図形の id.項目`）。保存ではそのまま書き戻す。
+    pub fn unknown_fields(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.extra.keys().cloned().collect();
+        for e in &self.entities {
+            v.extend(e.extra.keys().map(|k| format!("{}.{k}", e.id)));
+        }
+        for (i, c) in self.constraints.iter().enumerate() {
+            v.extend(c.extra.keys().map(|k| format!("拘束 {}.{k}", i + 1)));
+        }
+        for (i, m) in self.modifiers.iter().enumerate() {
+            v.extend(m.extra.keys().map(|k| format!("モディファイア {}.{k}", i + 1)));
+        }
+        v
     }
 
     pub fn from_json_str(s: &str) -> Result<Recipe, String> {

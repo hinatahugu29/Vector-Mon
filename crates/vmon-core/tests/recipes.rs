@@ -402,3 +402,25 @@ fn house_mirror_follows_parameters() {
         assert_clean(&r);
     }
 }
+
+/// このアプリの知らない項目（新しい版が足したものなど）は、読んで保存してもそのまま残る。
+#[test]
+fn unknown_fields_survive_round_trip() {
+    let text = r#"{
+      "format": "vector-mon/recipe", "version": 1,
+      "future_top": { "a": 1 },
+      "entities": [ { "id": "l", "type": "line", "x1": 0, "y1": 0, "x2": 10, "y2": 10, "future_field": [1, 2] } ],
+      "constraints": [ { "type": "horizontal", "a": "l", "future_c": true } ]
+    }"#;
+    let r = Recipe::from_json_str(text).unwrap();
+    assert_eq!(r.unknown_fields(), vec!["future_top".to_string(), "l.future_field".into(), "拘束 1.future_c".into()]);
+    let back = Recipe::from_json_str(&r.to_json_pretty()).unwrap();
+    assert_eq!(back, r);
+    let json = r.to_json_pretty();
+    assert!(json.contains("\"future_field\"") && json.contains("\"future_top\"") && json.contains("\"future_c\""), "{json}");
+    // 知らない項目のないレシピ（サンプル）は何も足さない
+    assert!(sample(0).unknown_fields().is_empty());
+    // セットも同じ
+    let set = vmon_core::set::IconSet::from_json_str(r#"{ "format": "vector-mon/set", "version": 1, "future_set": "x" }"#).unwrap();
+    assert!(set.to_json_pretty().contains("\"future_set\""));
+}
