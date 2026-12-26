@@ -16,7 +16,8 @@ Vector-Mon CLI（試作）
 使い方:
   vector-mon-cli check <recipe.json | ->
       レシピを評価し、エラーと拘束の状態を表示する（エラーがあれば終了コード 1）
-  vector-mon-cli render <recipe.json | -> [--svg <path>] [--png <path>] [--size N] [--fg #rrggbb]
+  vector-mon-cli render <recipe.json | -> [--svg <path>] [--outline-svg <path>] [--png <path>] [--size N] [--fg #rrggbb]
+      --outline-svg: 線を輪郭にし切り抜きと合成した、1 本のパスだけの SVG
       SVG / PNG を書き出す（--size は PNG の長辺ピクセル数、既定 512。--fg は currentColor の色）
   vector-mon-cli guide
       チャット AI 向けのレシピ説明書を表示する
@@ -77,6 +78,7 @@ fn run() -> Result<bool, String> {
         Some("render") => {
             let r = read_recipe(args.get(1).ok_or(USAGE)?)?;
             let mut svg: Option<PathBuf> = None;
+            let mut outline_svg: Option<PathBuf> = None;
             let mut png: Option<PathBuf> = None;
             let mut size = 512u32;
             let mut fg = [17, 24, 39, 255];
@@ -85,20 +87,30 @@ fn run() -> Result<bool, String> {
                 let mut val = || it.next().cloned().ok_or(format!("{a} の値がありません"));
                 match a.as_str() {
                     "--svg" => svg = Some(val()?.into()),
+                    "--outline-svg" => outline_svg = Some(val()?.into()),
                     "--png" => png = Some(val()?.into()),
                     "--size" => size = val()?.parse().map_err(|_| "--size は整数です")?,
                     "--fg" => fg = parse_hex(&val()?).ok_or("--fg は #rrggbb です")?,
                     _ => return Err(format!("不明なオプション {a}\n\n{USAGE}")),
                 }
             }
-            if svg.is_none() && png.is_none() {
-                return Err("--svg か --png を指定してください".into());
+            if svg.is_none() && png.is_none() && outline_svg.is_none() {
+                return Err("--svg・--outline-svg・--png のどれかを指定してください".into());
             }
             let ok = report(&r);
             let ev = evaluate(&r);
             if let Some(p) = svg {
                 write_atomic(&p, to_svg(&ev, &r.name).as_bytes()).map_err(|e| e.to_string())?;
                 println!("SVG: {}", p.display());
+            }
+            if let Some(p) = outline_svg {
+                let o = vmon_core::outline::outline(&ev, vmon_core::outline::DEFAULT_TOL);
+                for n in &o.notes {
+                    println!("  注意: {n}");
+                }
+                let s = vmon_core::outline::to_outline_svg(&ev, &r.name, vmon_core::outline::DEFAULT_TOL);
+                write_atomic(&p, s.as_bytes()).map_err(|e| e.to_string())?;
+                println!("輪郭 SVG: {}（形 {}・輪郭 {}・点 {}）", p.display(), o.shapes.len(), o.contour_count(), o.point_count());
             }
             if let Some(p) = png {
                 let bytes = png_bytes(&ev, size, &RenderOptions::from_eval(&ev, fg))?;

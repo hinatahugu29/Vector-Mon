@@ -37,6 +37,8 @@ pub struct Settings {
     pub dark_canvas: bool,
     pub show_grid: bool,
     pub show_construction: bool,
+    /// 合成後の輪郭（輪郭 SVG で書き出される形）をキャンバスに重ねる
+    pub show_outline: bool,
     pub auto_solve: bool,
     pub png_size: u32,
 }
@@ -49,6 +51,7 @@ impl Default for Settings {
             dark_canvas: false,
             show_grid: true,
             show_construction: true,
+            show_outline: false,
             auto_solve: true,
             png_size: 512,
         }

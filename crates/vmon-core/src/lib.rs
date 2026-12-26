@@ -9,6 +9,7 @@ pub mod eval;
 pub mod expr;
 pub mod geom;
 pub mod recipe;
+pub mod outline;
 pub mod render;
 pub mod samples;
 pub mod solve;

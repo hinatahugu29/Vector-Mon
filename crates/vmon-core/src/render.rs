@@ -131,6 +131,11 @@ fn sk_paint(rgba: [u8; 4]) -> SkPaint<'static> {
     paint
 }
 
+/// スタイルの線の設定を tiny-skia の Stroke にする（輪郭化でも同じ規則を使う）。
+pub fn sk_stroke_of(s: &ResolvedStyle) -> Stroke {
+    sk_stroke(s)
+}
+
 fn sk_stroke(s: &ResolvedStyle) -> Stroke {
     Stroke {
         width: s.width as f32,

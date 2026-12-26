@@ -287,6 +287,24 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         }
     }
 
+    // 合成後の輪郭（輪郭 SVG で書き出される形）
+    if app.settings.show_outline {
+        let col = Color32::from_rgb(249, 115, 22);
+        let contours: Vec<Vec<Pos2>> = app
+            .outline()
+            .shapes
+            .iter()
+            .flatten()
+            .map(|c| c.iter().map(|q| view.to_screen(p(q[0], q[1]))).collect())
+            .collect();
+        for mut sp in contours {
+            if let Some(f) = sp.first().copied() {
+                sp.push(f);
+            }
+            painter.add(Shape::line(sp, Stroke::new(1.2, col)));
+        }
+    }
+
     // 拘束一覧で指している拘束の参照（図形を黄色、点を丸で）
     let hl_col = Color32::from_rgb(250, 204, 21);
     for (ent, pt) in &app.highlight {

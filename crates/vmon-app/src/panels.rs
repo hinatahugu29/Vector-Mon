@@ -329,6 +329,22 @@ pub fn right_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Contex
         }
     });
     ui.horizontal(|ui| {
+        if ui.button("輪郭 SVG を書き出す...").on_hover_text("線を輪郭にし、切り抜きと合わせて 1 本のパスにした SVG（塗りだけ・1 色）").clicked() {
+            app.export_outline_svg();
+        }
+        if ui.button("輪郭 SVG をコピー").clicked() {
+            app.copy_outline_svg(ctx);
+        }
+    });
+    {
+        let o = app.outline();
+        let mut info = format!("輪郭: 形 {}・輪郭 {}・点 {}", o.shapes.len(), o.contour_count(), o.point_count());
+        for n in &o.notes {
+            info.push_str(&format!("\n注意: {n}"));
+        }
+        ui.label(RichText::new(info).color(COLOR_DIM).small());
+    }
+    ui.horizontal(|ui| {
         if ui.button("PNG を書き出す...").clicked() {
             app.export_png();
         }

@@ -84,6 +84,8 @@ pub struct VectorMonApp {
     last_title: String,
     pub new_param_name: String,
     pub new_kind: String,
+    /// 合成後の輪郭のキャッシュ（rev が変わったら作り直す）。
+    outline_cache: Option<(u64, vmon_core::outline::Outline)>,
     pub new_mod_kind: String,
     pub new_constraint: vmon_core::recipe::Constraint,
 }
@@ -115,6 +117,7 @@ impl VectorMonApp {
             new_param_name: String::new(),
             new_kind: "circle".into(),
             new_mod_kind: "subtract".into(),
+            outline_cache: None,
             new_constraint: vmon_core::recipe::Constraint {
                 kind: "horizontal".into(),
                 enabled: true,
@@ -289,6 +292,34 @@ impl VectorMonApp {
                 Err(e) => self.set_status(false, format!("SVG を書き出せません: {e}")),
             }
         }
+    }
+
+    /// 合成後の輪郭（線を輪郭にし、切り抜きと合わせて 1 つにした形）。編集のたびに作り直す。
+    pub fn outline(&mut self) -> &vmon_core::outline::Outline {
+        if self.outline_cache.as_ref().map(|(r, _)| *r) != Some(self.rev) {
+            let o = vmon_core::outline::outline(&self.ev, vmon_core::outline::DEFAULT_TOL);
+            self.outline_cache = Some((self.rev, o));
+        }
+        &self.outline_cache.as_ref().unwrap().1
+    }
+
+    pub fn export_outline_svg(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("SVG", &["svg"])
+            .set_file_name(format!("{}-outline.svg", file_stem(&self.recipe)))
+            .save_file()
+        {
+            let svg = vmon_core::outline::to_outline_svg(&self.ev, &self.recipe.name, vmon_core::outline::DEFAULT_TOL);
+            match write_atomic(&path, svg.as_bytes()) {
+                Ok(()) => self.set_status(true, format!("輪郭 SVG（1 本のパス）を書き出しました: {}", path.display())),
+                Err(e) => self.set_status(false, format!("輪郭 SVG を書き出せません: {e}")),
+            }
+        }
+    }
+
+    pub fn copy_outline_svg(&mut self, ctx: &egui::Context) {
+        ctx.copy_text(vmon_core::outline::to_outline_svg(&self.ev, &self.recipe.name, vmon_core::outline::DEFAULT_TOL));
+        self.set_status(true, "輪郭 SVG（1 本のパス）をクリップボードへコピーしました");
     }
 
     pub fn export_png(&mut self) {
@@ -541,6 +572,7 @@ impl VectorMonApp {
             ui.menu_button("表示", |ui| {
                 ui.checkbox(&mut self.settings.show_grid, "グリッド");
                 ui.checkbox(&mut self.settings.show_construction, "作図補助線");
+                ui.checkbox(&mut self.settings.show_outline, "合成後の輪郭（輪郭 SVG の形）");
                 ui.checkbox(&mut self.settings.dark_canvas, "暗い背景で編集");
                 if ui.button("表示をリセット").clicked() {
                     ui.close();
