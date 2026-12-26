@@ -5,7 +5,7 @@ use eframe::egui::{
 };
 use vmon_core::edit::{DragResult, Handle, SnapTarget, drag_handle, drag_params, entity_from_drag, handles, hit_test, move_entity, nearest_target, snap, snap_targets};
 use vmon_core::geom::Geom;
-use vmon_core::geom::{Affine, P, lock_angle, p, square_corner};
+use vmon_core::geom::{Affine, P, lock_angle, p, round_radius, square_corner};
 use vmon_core::render::{RenderOptions, render_view};
 use vmon_core::recipe::{Entity, Num};
 use vmon_core::{Evaluation, Recipe};
@@ -41,6 +41,8 @@ pub enum Tool {
     Line,
     Rect,
     Circle,
+    /// 中心から角へドラッグして楕円。
+    Ellipse,
     /// クリックで頂点を置く（ダブルクリック・Enter で確定、Esc で取り消し）。
     Polyline,
     /// 3 点（始点・通過点・終点）をクリックして円弧。
@@ -48,11 +50,12 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 6] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 7] = [
         (Tool::Select, "選択", "V"),
         (Tool::Line, "直線", "L"),
         (Tool::Rect, "矩形", "R"),
         (Tool::Circle, "円", "C"),
+        (Tool::Ellipse, "楕円", "E"),
         (Tool::Polyline, "折れ線", "P"),
         (Tool::Arc3, "円弧 3 点", "A"),
     ];
@@ -66,6 +69,7 @@ impl Tool {
             Tool::Line => Some("line"),
             Tool::Rect => Some("rect"),
             Tool::Circle => Some("circle"),
+            Tool::Ellipse => Some("ellipse"),
         }
     }
 }
@@ -395,6 +399,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         let g = match *kind {
             "line" => Geom::Line { a: *a, b: *b },
             "rect" => Geom::Rect { x: a.x.min(b.x), y: a.y.min(b.y), w: (b.x - a.x).abs(), h: (b.y - a.y).abs(), r: 0.0 },
+            "ellipse" => Geom::Ellipse { c: *a, rx: (b.x - a.x).abs(), ry: (b.y - a.y).abs() },
             _ => Geom::Circle { c: *a, r: a.dist(*b) },
         };
         for (pts, closed) in g.flatten(tol) {
@@ -414,6 +419,8 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                 match *kind {
                     "line" => "（Ctrl で縦横・45°）",
                     "rect" => "（Ctrl で正方形）",
+                    "circle" => "（Ctrl で半径をグリッドの刻みに）",
+                    "ellipse" => "（Ctrl で円に）",
                     _ => "",
                 }
             ),
@@ -627,7 +634,16 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                                 *b = q;
                                 guide = Some((*a, dir));
                             }
-                            "rect" => *b = square_corner(*a, *b),
+                            "rect" | "ellipse" => *b = square_corner(*a, *b),
+                            // 円は半径をグリッドの刻みに（吸着より優先）
+                            "circle" => {
+                                let step = if app.settings.snap > 0.0 { app.settings.snap } else { 1.0 };
+                                let q = round_radius(*a, *b, step);
+                                if q.dist(*b) > 1e-9 {
+                                    snapped = None;
+                                }
+                                *b = q;
+                            }
                             _ => {}
                         }
                     }
@@ -1031,6 +1047,35 @@ mod tests {
         drag(&mut app, p(10.0, 6.0), p(10.0, 6.0), true);
         drag(&mut app, p(11.0, 15.0), p(11.0, 15.0), true);
         assert_eq!(app.canvas.clicks, vec![p(4.0, 4.0), p(10.0, 4.0), p(10.0, 15.0)]);
+    }
+
+    #[test]
+    fn circle_and_ellipse_drawing() {
+        // 楕円: 中心から角へ
+        let mut app = app_with("");
+        app.canvas.tool = Tool::Ellipse;
+        drag(&mut app, p(12.0, 12.0), p(18.0, 15.0), false);
+        let e = app.recipe.entities.last().expect("楕円ができる");
+        assert_eq!(e.kind, "ellipse");
+        assert_eq!((lit(&e.cx), lit(&e.cy), lit(&e.rx), lit(&e.ry)), (12.0, 12.0, 6.0, 3.0));
+        // Ctrl なら円（rx = ry）
+        let mut app = app_with("");
+        app.canvas.tool = Tool::Ellipse;
+        drag(&mut app, p(12.0, 12.0), p(18.0, 15.0), true);
+        let e = app.recipe.entities.last().unwrap();
+        assert_eq!((lit(&e.rx), lit(&e.ry)), (6.0, 6.0));
+        // 円: 斜めにドラッグすると半径は半端、Ctrl ならグリッドの刻み（0.5）
+        let mut app = app_with("");
+        app.canvas.tool = Tool::Circle;
+        drag(&mut app, p(12.0, 12.0), p(15.0, 14.0), true);
+        let c = app.recipe.entities.last().unwrap();
+        assert_eq!(lit(&c.r), 3.5, "√13 ≈ 3.61 → 3.5");
+        // 楕円の角は、ほかの図形の点に吸着する
+        let mut app = app_with(r#"{ "id": "a", "type": "line", "x1": 2, "y1": 2.7, "x2": 18.3, "y2": 15.2 }"#);
+        app.canvas.tool = Tool::Ellipse;
+        drag(&mut app, p(12.0, 12.0), p(18.4, 15.1), false);
+        let e = app.recipe.entities.last().unwrap();
+        assert!((lit(&e.rx) - 6.3).abs() < 1e-9 && (lit(&e.ry) - 3.2).abs() < 1e-9, "{} {}", lit(&e.rx), lit(&e.ry));
     }
 
     #[test]

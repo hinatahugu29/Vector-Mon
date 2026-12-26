@@ -349,3 +349,14 @@ fn angle_lock_snaps_to_45_degrees() {
     let (q, _) = lock_angle(o, p(-1.0, 9.0), Some(0.5));
     assert!(q.dist(p(-1.0, 9.0)) < 1e-9, "{q:?}");
 }
+
+/// 円の半径を刻みにそろえる（向きは保つ）。
+#[test]
+fn radius_rounding() {
+    use vmon_core::geom::round_radius;
+    let q = round_radius(p(0.0, 0.0), p(3.0, 4.2), 0.5);
+    assert!((q.dist(p(0.0, 0.0)) - 5.0).abs() < 1e-9, "{q:?}");
+    assert!((q.y / q.x - 1.4).abs() < 1e-9, "向きはそのまま");
+    // 刻みより小さくても 0 にはしない
+    assert!((round_radius(p(0.0, 0.0), p(0.1, 0.0), 0.5).x - 0.5).abs() < 1e-9);
+}

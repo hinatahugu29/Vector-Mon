@@ -746,6 +746,14 @@ pub fn entity_from_drag(kind: &str, id: String, a: P, b: P) -> Option<crate::rec
             }
             (e.cx, e.cy, e.r) = (lit(a.x), lit(a.y), lit(r));
         }
+        "ellipse" => {
+            // 中心から角へドラッグ（rx, ry は縦横のずれ）
+            let (rx, ry) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+            if rx < 0.25 || ry < 0.25 {
+                return None;
+            }
+            (e.cx, e.cy, e.rx, e.ry) = (lit(a.x), lit(a.y), lit(rx), lit(ry));
+        }
         _ => return None,
     }
     Some(e)

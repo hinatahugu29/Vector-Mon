@@ -683,6 +683,16 @@ pub fn lock_angle(from: P, to: P, step: Option<f64>) -> (P, P) {
     (p(from.x + off.x, from.y + off.y), dir)
 }
 
+/// 円の半径を刻みにそろえる: `b` を `a` からの向きのまま、距離が `step` の倍数になる点へ動かす。
+pub fn round_radius(a: P, b: P, step: f64) -> P {
+    let d = a.dist(b);
+    if d < 1e-12 || step <= 0.0 {
+        return b;
+    }
+    let r = ((d / step).round() * step).max(step);
+    p(a.x + (b.x - a.x) * r / d, a.y + (b.y - a.y) * r / d)
+}
+
 /// `a` を角にした正方形の向かいの角（`b` の向きのまま、長い方の辺にそろえる）。
 pub fn square_corner(a: P, b: P) -> P {
     let s = (b.x - a.x).abs().max((b.y - a.y).abs());
