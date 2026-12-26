@@ -25,6 +25,8 @@ cargo test --workspace
 cargo run --release -p vmon-app
 cargo run --release -p vmon-cli -- render examples/recipes/gear.json --svg gear.svg --png gear.png --size 256
 cargo run --release -p vmon-cli -- render examples/recipes/folder_add.json --outline-svg folder_add-outline.svg
+cargo run --release -p vmon-cli -- set examples/sets/basic.json --out out --outline --png 96
+cargo run --release -p vmon-cli -- fix-request examples/recipes/plus.json "線を細く"
 ```
 
 設定と自動保存は `%APPDATA%\Vector-Mon\` に置きます。
@@ -45,11 +47,30 @@ cargo run --release -p vmon-cli -- render examples/recipes/folder_add.json --out
 - 書き出し: 通常の SVG（基本要素＋mask）と、輪郭 SVG（線を輪郭にし切り抜きと合成した 1 本のパス）。表示メニューの「合成後の輪郭」で輪郭 SVG の形をキャンバスに重ねられます
 - Ctrl+Z / Ctrl+Y: 元に戻す / やり直す、Ctrl+S: 保存、Ctrl+O: 開く、Delete: 選択中の図形を削除
 
+## アイコンセット
+
+複数のアイコンに共通の寸法（線幅・余白・角丸・キャンバスの大きさ）を、セットのファイル（`vector-mon/set`）で 1 か所にまとめます。
+例: [examples/sets/basic.json](examples/sets/basic.json)（9 アイコン）。
+
+- ファイル → セットを開く（「開く」でもセットのファイルなら判別します）。下部の帯にサムネイルが並び、クリックで切り替えます
+- パラメータ欄の「セット」の印が付いた値は共通です。変えると全アイコンのサムネイルが追従します。「共通に」「個別に」で切り替えます
+- 編集はセットの値を当てたまま行い、保存（Ctrl+S）でレシピ側とセット側に書き分けます（変更のあったファイルだけ）。レシピは単体でも開けます
+- 一括書き出し: SVG・輪郭 SVG・PNG をフォルダへ（`name.svg` / `name-outline.svg` / `name.png`）
+- セットにないパラメータでも、レシピの式が参照していればセットの値を使います
+
+## 小さいサイズの見え方（画素の揃い）
+
+インスペクタの実寸プレビューの下で、水平・垂直の辺が指定の大きさ（既定はキャンバスと同じ）で
+画素の境目に乗っているかを調べます。にじむ図形と、ずらす量か線幅の問題かを候補として出します（CLI の `check` にも表示）。
+斜めの線・曲線は対象外です。
+
 ## AI と使う
 
 [docs/recipe-guide.md](docs/recipe-guide.md) をチャット AI に渡すと、レシピ JSON を返すようになります
 （アプリの「AI → チャット AI 向けの説明書をコピー」と同じ中身）。返答は「AI → AI の返答を貼り付けて適用」にそのまま貼れます。
+「AI → 修正依頼文を作る」は、エラー・満たしていない拘束・にじむ辺と今のレシピに、書き足した依頼を添えた文をコピーします（CLI は `fix-request`）。
 
 ## サンプル
 
 `examples/recipes/`: フォルダ（`folder.json`）、虫眼鏡（`magnifier.json`）、歯車（`gear.json`、回転配列）、家（`house.json`、左右ミラー）、フォルダに追加（`folder_add.json`、引き算ですき間を空けたバッジ）。
+ほかにプラス・バツ（回転配列）・チェック・右向きの山かっこ。どれも 24 px で水平・垂直の辺が画素に揃う既定値です。
