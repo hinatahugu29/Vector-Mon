@@ -19,6 +19,9 @@ Vector-Mon CLI（試作）
   vector-mon-cli render <recipe.json | -> [--svg <path>] [--outline-svg <path>] [--png <path>] [--size N] [--fg #rrggbb]
       --outline-svg: 線を輪郭にし切り抜きと合成した、1 本のパスだけの SVG
       SVG / PNG を書き出す（--size は PNG の長辺ピクセル数、既定 512。--fg は currentColor の色）
+  vector-mon-cli set <set.json> [--out <dir>] [--no-svg] [--outline] [--png N] [--fg #rrggbb]
+      アイコンセットの各アイコンを共通パラメータで評価して表示する。--out を付けると一括で書き出す
+      （name.svg、--outline で name-outline.svg、--png で name.png）
   vector-mon-cli guide
       チャット AI 向けのレシピ説明書を表示する
 ";
@@ -116,6 +119,50 @@ fn run() -> Result<bool, String> {
                 let bytes = png_bytes(&ev, size, &RenderOptions::from_eval(&ev, fg))?;
                 write_atomic(&p, &bytes).map_err(|e| e.to_string())?;
                 println!("PNG: {}", p.display());
+            }
+            Ok(ok)
+        }
+        Some("set") => {
+            let path = PathBuf::from(args.get(1).ok_or(USAGE)?);
+            let (set, icons) = vmon_core::set::load_set(&path)?;
+            let mut out: Option<PathBuf> = None;
+            let mut opts = vmon_core::set::ExportOptions { svg: true, outline_svg: false, png: None, foreground: [17, 24, 39, 255] };
+            let mut it = args[2..].iter();
+            while let Some(a) = it.next() {
+                let mut val = || it.next().cloned().ok_or(format!("{a} の値がありません"));
+                match a.as_str() {
+                    "--out" => out = Some(val()?.into()),
+                    "--no-svg" => opts.svg = false,
+                    "--outline" => opts.outline_svg = true,
+                    "--png" => opts.png = Some(val()?.parse().map_err(|_| "--png は整数です")?),
+                    "--fg" => opts.foreground = parse_hex(&val()?).ok_or("--fg は #rrggbb です")?,
+                    _ => return Err(format!("不明なオプション {a}\n\n{USAGE}")),
+                }
+            }
+            println!("セット「{}」: アイコン {}、共通パラメータ {}", set.name, icons.len(), set.parameters.0.iter().map(|p| format!("${}={}", p.name, p.value.to_text())).collect::<Vec<_>>().join(" "));
+            let mut ok = true;
+            for icon in &icons {
+                match &icon.recipe {
+                    Ok(r) => {
+                        println!("--- {}", icon.rel);
+                        ok &= report(&set.apply(r));
+                    }
+                    Err(e) => {
+                        println!("--- {}: 読めません: {e}", icon.rel);
+                        ok = false;
+                    }
+                }
+            }
+            if let Some(dir) = out {
+                let rep = vmon_core::set::export_set(&set, &icons, &dir, &opts);
+                println!("書き出し: {} ファイル → {}", rep.written.len(), dir.display());
+                for (n, m) in &rep.warnings {
+                    println!("  注意 {n}: {m}");
+                }
+                for (n, m) in &rep.failed {
+                    println!("  失敗 {n}: {m}");
+                    ok = false;
+                }
             }
             Ok(ok)
         }

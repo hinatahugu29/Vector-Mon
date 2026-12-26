@@ -13,6 +13,7 @@ pub mod recipe;
 pub mod outline;
 pub mod render;
 pub mod samples;
+pub mod set;
 pub mod solve;
 pub mod svg;
 

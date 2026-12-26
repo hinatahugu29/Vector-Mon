@@ -1,0 +1,83 @@
+//! アイコンセット（共通パラメータ・一括書き出し）の確認。
+use std::path::PathBuf;
+
+use vmon_core::constraints::ConstraintState;
+use vmon_core::eval::{Level, evaluate};
+use vmon_core::recipe::{Num, Recipe};
+use vmon_core::set::{ExportOptions, IconSet, export_set, load_set};
+
+fn set_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/sets/basic.json")
+}
+
+fn clean(r: &Recipe) -> bool {
+    let ev = evaluate(r);
+    ev.diagnostics.iter().all(|d| d.level != Level::Error)
+        && ev.constraints.iter().all(|c| c.state == ConstraintState::Satisfied)
+}
+
+#[test]
+fn basic_set_loads_and_every_icon_is_clean() {
+    let (set, icons) = load_set(&set_path()).unwrap();
+    assert_eq!(icons.len(), 9);
+    for icon in &icons {
+        let r = icon.recipe.as_ref().unwrap_or_else(|e| panic!("{}: {e}", icon.rel));
+        assert!(clean(&set.apply(r)), "{}", icon.rel);
+    }
+}
+
+#[test]
+fn shared_parameters_override_and_follow() {
+    let (mut set, icons) = load_set(&set_path()).unwrap();
+    // 共通の線幅を変えると全アイコンの線幅が変わり、拘束は満たしたまま
+    set.parameters.get_mut("stroke_width").unwrap().value = Num::Lit(1.5);
+    set.parameters.get_mut("padding").unwrap().value = Num::Lit(3.0);
+    for icon in &icons {
+        let r = set.apply(icon.recipe.as_ref().unwrap());
+        let ev = evaluate(&r);
+        assert_eq!(ev.default_style.width, 1.5, "{}", icon.rel);
+        assert_eq!(ev.padding, 3.0, "{}", icon.rel);
+        assert!(clean(&r), "{}", icon.rel);
+    }
+    // レシピ自体は変わらない（単体で開けば元の値）
+    let folder = icons[0].recipe.as_ref().unwrap();
+    assert_eq!(folder.parameters.get("stroke_width").unwrap().value, Num::Lit(2.0));
+    assert_eq!(set.overridden(folder), ["padding", "stroke_width", "radius"]);
+}
+
+#[test]
+fn set_canvas_and_new_params() {
+    let set = IconSet::from_json_str(
+        r#"{ "format": "vector-mon/set", "version": 1, "canvas": { "width": 32, "height": 32 },
+             "parameters": { "extra": 5 }, "icons": [] }"#,
+    )
+    .unwrap();
+    let r = set.apply(&Recipe::default());
+    let ev = evaluate(&r);
+    assert_eq!((ev.width, ev.height), (32.0, 32.0));
+    assert_eq!(ev.param("extra"), Some(5.0));
+    assert!(IconSet::from_json_str(r#"{ "format": "x", "version": 1 }"#).is_err());
+    assert!(IconSet::from_json_str(r#"{ "format": "vector-mon/set", "version": 9 }"#).is_err());
+    // 往復
+    let back = IconSet::from_json_str(&set.to_json_pretty()).unwrap();
+    assert_eq!(back, set);
+}
+
+#[test]
+fn export_writes_all_files_and_reports_missing() {
+    let (mut set, mut icons) = load_set(&set_path()).unwrap();
+    set.icons.push("nope.json".into());
+    icons.push(vmon_core::set::SetIcon {
+        rel: "nope.json".into(),
+        path: PathBuf::from("nope.json"),
+        recipe: Err("読めません".into()),
+    });
+    let dir = std::env::temp_dir().join(format!("vmon-set-test-{}", std::process::id()));
+    let opts = ExportOptions { svg: true, outline_svg: true, png: Some(32), foreground: [0, 0, 0, 255] };
+    let rep = export_set(&set, &icons, &dir, &opts);
+    assert_eq!(rep.written.len(), 27);
+    assert_eq!(rep.failed.len(), 1);
+    assert!(dir.join("gear-outline.svg").exists());
+    assert!(std::fs::read_to_string(dir.join("plus.svg")).unwrap().contains("<line"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

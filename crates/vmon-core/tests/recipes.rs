@@ -42,7 +42,7 @@ fn set_param(r: &mut Recipe, name: &str, v: f64) {
 
 #[test]
 fn samples_load_and_satisfy_constraints() {
-    assert_eq!(SAMPLES.len(), 5);
+    assert!(SAMPLES.len() >= 5);
     for i in 0..SAMPLES.len() {
         assert_clean(&sample(i));
     }

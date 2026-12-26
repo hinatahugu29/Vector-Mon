@@ -1,0 +1,208 @@
+//! アイコンセット: 複数のレシピに共通のパラメータ（線幅・余白・角丸など）とキャンバスの大きさを与える。
+//!
+//! セットのファイルは各アイコンのレシピを相対パスで並べるだけで、レシピ自体は単体でも開ける（単体のときは
+//! レシピに書かれた値を使う）。セットの中で評価するときは、同じ名前のパラメータをセットの値で上書きする。
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::recipe::{Num, Params, Recipe};
+
+pub const SET_FORMAT: &str = "vector-mon/set";
+
+/// セットで揃えるキャンバスの大きさ（省略した項目はレシピのまま）。
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SetCanvas {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IconSet {
+    pub format: String,
+    pub version: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas: Option<SetCanvas>,
+    /// 共通パラメータ。アイコンの同じ名前のパラメータを上書きする。
+    #[serde(default)]
+    pub parameters: Params,
+    /// アイコンのレシピ（セットのファイルからの相対パス）。
+    #[serde(default)]
+    pub icons: Vec<String>,
+}
+
+impl Default for IconSet {
+    fn default() -> Self {
+        Self {
+            format: SET_FORMAT.into(),
+            version: 1,
+            name: String::new(),
+            canvas: None,
+            parameters: Params::default(),
+            icons: Vec::new(),
+        }
+    }
+}
+
+impl IconSet {
+    pub fn from_json_str(s: &str) -> Result<Self, String> {
+        let set: IconSet = serde_json::from_str(s).map_err(|e| format!("セットの JSON を読めません: {e}"))?;
+        if set.format != SET_FORMAT {
+            return Err(format!("format が「{SET_FORMAT}」ではありません（「{}」）", set.format));
+        }
+        if set.version > 1 {
+            return Err(format!("version {} のセットには対応していません（1 まで）", set.version));
+        }
+        Ok(set)
+    }
+
+    pub fn to_json_pretty(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default() + "\n"
+    }
+
+    /// セットのファイルの場所から、アイコンのレシピのパスを解決する。
+    pub fn icon_path(&self, set_path: &Path, i: usize) -> Option<PathBuf> {
+        let rel = self.icons.get(i)?;
+        Some(set_path.parent().unwrap_or(Path::new(".")).join(rel))
+    }
+
+    /// セットの中で評価するためのレシピ（共通パラメータとキャンバスの大きさを当てたもの）。
+    pub fn apply(&self, recipe: &Recipe) -> Recipe {
+        let mut r = recipe.clone();
+        for p in &self.parameters.0 {
+            match r.parameters.get_mut(&p.name) {
+                Some(local) => *local = p.clone(),
+                None => r.parameters.0.push(p.clone()),
+            }
+        }
+        if let Some(c) = &self.canvas {
+            if let Some(w) = c.width {
+                r.canvas.width = Num::Lit(w);
+            }
+            if let Some(h) = c.height {
+                r.canvas.height = Num::Lit(h);
+            }
+        }
+        r
+    }
+
+    /// このアイコンでセットが上書きするパラメータ名（レシピにもあるもの）。
+    pub fn overridden(&self, recipe: &Recipe) -> Vec<String> {
+        self.parameters
+            .0
+            .iter()
+            .filter(|p| recipe.parameters.get(&p.name).is_some())
+            .map(|p| p.name.clone())
+            .collect()
+    }
+
+    pub fn has_param(&self, name: &str) -> bool {
+        self.parameters.get(name).is_some()
+    }
+}
+
+/// セットの中の 1 アイコン。
+#[derive(Debug, Clone)]
+pub struct SetIcon {
+    pub rel: String,
+    pub path: PathBuf,
+    pub recipe: Result<Recipe, String>,
+}
+
+impl SetIcon {
+    /// 書き出しのファイル名に使う名前（レシピのファイル名から拡張子を除いたもの）。
+    pub fn stem(&self) -> String {
+        self.path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "icon".into())
+    }
+}
+
+/// セットのファイルと、そこに並んだレシピを読む（読めないレシピはエラーとして持つ）。
+pub fn load_set(path: &Path) -> Result<(IconSet, Vec<SetIcon>), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{} を読めません: {e}", path.display()))?;
+    let set = IconSet::from_json_str(&text)?;
+    let icons = (0..set.icons.len())
+        .map(|i| {
+            let p = set.icon_path(path, i).unwrap();
+            let recipe = std::fs::read_to_string(&p)
+                .map_err(|e| format!("{} を読めません: {e}", p.display()))
+                .and_then(|t| Recipe::from_json_str(&t));
+            SetIcon { rel: set.icons[i].clone(), path: p, recipe }
+        })
+        .collect();
+    Ok((set, icons))
+}
+
+/// 一括書き出しの結果（書いたファイルと、失敗したアイコン）。
+#[derive(Debug, Default)]
+pub struct ExportReport {
+    pub written: Vec<PathBuf>,
+    pub failed: Vec<(String, String)>,
+    /// 拘束を満たしていない・エラーがあるアイコン（書き出しはする）。
+    pub warnings: Vec<(String, String)>,
+}
+
+/// 書き出す形式。
+#[derive(Debug, Clone, Copy)]
+pub struct ExportOptions {
+    pub svg: bool,
+    pub outline_svg: bool,
+    /// PNG の大きさ（None なら書かない）。
+    pub png: Option<u32>,
+    pub foreground: [u8; 4],
+}
+
+/// セットのアイコンをまとめて書き出す。`name.svg` / `name-outline.svg` / `name.png`。
+pub fn export_set(set: &IconSet, icons: &[SetIcon], dir: &Path, opts: &ExportOptions) -> ExportReport {
+    use crate::constraints::ConstraintState;
+    let mut rep = ExportReport::default();
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        rep.failed.push((dir.display().to_string(), e.to_string()));
+        return rep;
+    }
+    for icon in icons {
+        let name = icon.stem();
+        let recipe = match &icon.recipe {
+            Ok(r) => set.apply(r),
+            Err(e) => {
+                rep.failed.push((name, e.clone()));
+                continue;
+            }
+        };
+        let ev = crate::evaluate(&recipe);
+        let errs = ev.error_count();
+        let bad = ev.constraints.iter().filter(|c| c.state != ConstraintState::Satisfied && recipe.constraints[c.index].enabled).count();
+        if errs > 0 || bad > 0 {
+            rep.warnings.push((name.clone(), format!("エラー {errs}・満たしていない拘束 {bad}")));
+        }
+        let mut write = |file: String, bytes: &[u8]| {
+            let p = dir.join(file);
+            match crate::write_atomic(&p, bytes) {
+                Ok(()) => rep.written.push(p),
+                Err(e) => rep.failed.push((name.clone(), format!("{}: {e}", p.display()))),
+            }
+        };
+        if opts.svg {
+            write(format!("{name}.svg"), crate::svg::to_svg(&ev, &recipe.name).as_bytes());
+        }
+        if opts.outline_svg {
+            let s = crate::outline::to_outline_svg(&ev, &recipe.name, crate::outline::DEFAULT_TOL);
+            write(format!("{name}-outline.svg"), s.as_bytes());
+        }
+        if let Some(size) = opts.png {
+            let ro = crate::render::RenderOptions { foreground: opts.foreground, background: ev.background };
+            match crate::render::png_bytes(&ev, size, &ro) {
+                Ok(b) => write(format!("{name}.png"), &b),
+                Err(e) => rep.failed.push((name.clone(), e)),
+            }
+        }
+    }
+    rep
+}
