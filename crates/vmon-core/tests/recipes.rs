@@ -338,3 +338,21 @@ fn shift_drag_adjusts_parameters_and_keeps_relations() {
     let base = m.clone();
     assert!(drag_params(&mut m, &base, 0, "p1", p(1.0, 1.0)).is_err());
 }
+
+#[test]
+fn create_and_duplicate() {
+    use vmon_core::edit::{duplicate_entity, entity_from_drag};
+    let mut r = Recipe::default();
+    let e = entity_from_drag("rect", "box1".into(), p(10.0, 4.0), p(4.0, 12.0)).unwrap();
+    assert_eq!((e.x.clone(), e.w.clone()), (Some(Num::Lit(4.0)), Some(Num::Lit(6.0))));
+    r.entities.push(e);
+    assert!(entity_from_drag("circle", "c".into(), p(1.0, 1.0), p(1.1, 1.0)).is_none());
+    let i = duplicate_entity(&mut r, 0, 1.0);
+    assert_eq!(r.entities[i].id, "box_1");
+    assert_eq!(r.entities[i].x, Some(Num::Lit(5.0)));
+    assert_clean(&r);
+    // 式の位置は複製しても式のまま
+    let mut g = sample(2);
+    let j = duplicate_entity(&mut g, 2, 1.0);
+    assert!(g.entities[j].x.as_ref().unwrap().is_expr());
+}

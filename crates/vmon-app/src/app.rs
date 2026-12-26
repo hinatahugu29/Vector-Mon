@@ -391,9 +391,61 @@ impl VectorMonApp {
         if del && let Some(i) = self.selected {
             self.delete_entity(i);
         }
+        // 作図ツール・複製・矢印キー移動
+        if !typing {
+            let (tool, dup, nudge) = ctx.input_mut(|i| {
+                use crate::canvas::Tool;
+                let none = egui::Modifiers::NONE;
+                let tool = [(egui::Key::V, Tool::Select), (egui::Key::L, Tool::Line), (egui::Key::R, Tool::Rect), (egui::Key::C, Tool::Circle)]
+                    .into_iter()
+                    .find(|(k, _)| i.consume_key(none, *k))
+                    .map(|(_, t)| t);
+                let dup = i.consume_key(egui::Modifiers::COMMAND, egui::Key::D);
+                let step = if i.modifiers.shift { 1.0 } else { 0.5 };
+                let mut d = (0.0, 0.0);
+                for (k, dx, dy) in [
+                    (egui::Key::ArrowLeft, -1.0, 0.0),
+                    (egui::Key::ArrowRight, 1.0, 0.0),
+                    (egui::Key::ArrowUp, 0.0, -1.0),
+                    (egui::Key::ArrowDown, 0.0, 1.0),
+                ] {
+                    if i.key_pressed(k) {
+                        d = (d.0 + dx * step, d.1 + dy * step);
+                    }
+                }
+                (tool, dup, d)
+            });
+            if let Some(t) = tool {
+                self.canvas.tool = t;
+            }
+            if dup {
+                self.duplicate_selected();
+            }
+            if nudge != (0.0, 0.0) && let Some(i) = self.selected {
+                let ev = self.ev.clone();
+                let mut res = vmon_core::edit::DragResult::default();
+                self.edit(Some("nudge"), |r| {
+                    res = vmon_core::edit::move_entity(r, &ev, i, vmon_core::geom::p(nudge.0, nudge.1), None);
+                });
+                if !res.blocked.is_empty() {
+                    self.set_status(false, format!("式で決まる軸は動かしません: {}", res.blocked.join(", ")));
+                }
+            }
+        }
         if esc {
+            self.canvas.tool = crate::canvas::Tool::Select;
+            self.canvas.drag = None;
             self.selected = None;
         }
+    }
+
+    pub fn duplicate_selected(&mut self) {
+        let Some(i) = self.selected else { return };
+        let mut j = i;
+        self.edit(None, |r| j = vmon_core::edit::duplicate_entity(r, i, 1.0));
+        self.selected = Some(j);
+        let id = self.recipe.entities[j].id.clone();
+        self.set_status(true, format!("「{id}」として複製しました（数値の位置は 1 ずらし、式はそのまま）"));
     }
 
     pub fn delete_entity(&mut self, i: usize) {
@@ -675,6 +727,26 @@ impl eframe::App for VectorMonApp {
         });
         egui::Panel::right("right").default_size(320.0).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| panels::right_panel(self, ui, &ctx));
+        });
+        egui::Panel::top("tools").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (tool, label, key) in crate::canvas::Tool::ALL {
+                    let r = ui.selectable_label(self.canvas.tool == tool, format!("{label} ({key})"));
+                    if r.clicked() {
+                        self.canvas.tool = tool;
+                    }
+                }
+                ui.separator();
+                let sel = self.selected.is_some();
+                if ui.add_enabled(sel, egui::Button::new("複製 (Ctrl+D)")).clicked() {
+                    self.duplicate_selected();
+                }
+                ui.label(
+                    egui::RichText::new("作図: ドラッグで大きさを決めます（0.5 スナップ）。矢印キー: 選択図形を移動（Shift で 1）")
+                        .color(crate::widgets::COLOR_DIM)
+                        .small(),
+                );
+            });
         });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(40, 44, 54)))

@@ -477,3 +477,50 @@ pub fn drag_params(
     }
     Ok(changed)
 }
+
+/// キャンバス上のドラッグ（a → b）から新しい図形を作る。小さすぎれば None。
+pub fn entity_from_drag(kind: &str, id: String, a: P, b: P) -> Option<crate::recipe::Entity> {
+    use crate::recipe::Entity;
+    let mut e = Entity::new_default(kind, id);
+    let lit = |v: f64| Some(Num::lit(v));
+    match kind {
+        "line" => {
+            if a.dist(b) < 0.25 {
+                return None;
+            }
+            (e.x1, e.y1, e.x2, e.y2) = (lit(a.x), lit(a.y), lit(b.x), lit(b.y));
+        }
+        "rect" => {
+            let (w, h) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+            if w < 0.25 || h < 0.25 {
+                return None;
+            }
+            (e.x, e.y, e.w, e.h) = (lit(a.x.min(b.x)), lit(a.y.min(b.y)), lit(w), lit(h));
+            e.r = lit(0.0);
+        }
+        "circle" => {
+            let r = a.dist(b);
+            if r < 0.25 {
+                return None;
+            }
+            (e.cx, e.cy, e.r) = (lit(a.x), lit(a.y), lit(r));
+        }
+        _ => return None,
+    }
+    Some(e)
+}
+
+/// 図形を複製する（新しい id、数値の位置は `offset` だけずらす。式の項目はそのまま）。複製の番号を返す。
+pub fn duplicate_entity(recipe: &mut Recipe, entity: usize, offset: f64) -> usize {
+    let mut e = recipe.entities[entity].clone();
+    let base = format!("{}_", e.id.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_'));
+    e.id = recipe.fresh_id(&base);
+    let keys = position_keys(recipe, entity);
+    for (k, _) in keys {
+        if let Some(Num::Lit(v)) = e.field(&k).cloned() {
+            e.set_field(&k, Num::lit(v + offset));
+        }
+    }
+    recipe.entities.insert(entity + 1, e);
+    entity + 1
+}

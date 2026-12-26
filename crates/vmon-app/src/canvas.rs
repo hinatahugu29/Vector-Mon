@@ -3,7 +3,8 @@
 use eframe::egui::{
     self, Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
-use vmon_core::edit::{DragResult, Handle, drag_handle, drag_params, handles, hit_test, move_entity};
+use vmon_core::edit::{DragResult, Handle, drag_handle, drag_params, entity_from_drag, handles, hit_test, move_entity, snap};
+use vmon_core::geom::Geom;
 use vmon_core::geom::{Affine, P, p};
 use vmon_core::render::{RenderOptions, render_view};
 use vmon_core::{Evaluation, Recipe};
@@ -28,11 +29,40 @@ pub enum Drag {
         moved: bool,
         last: DragResult,
     },
+    /// 作図ツールで新しい図形を描いている途中（a → b）。
+    Create { kind: &'static str, a: P, b: P },
+}
+
+/// キャンバスのツール。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Select,
+    Line,
+    Rect,
+    Circle,
+}
+
+impl Tool {
+    pub const ALL: [(Tool, &'static str, &'static str); 4] = [
+        (Tool::Select, "選択", "V"),
+        (Tool::Line, "直線", "L"),
+        (Tool::Rect, "矩形", "R"),
+        (Tool::Circle, "円", "C"),
+    ];
+    fn kind(self) -> Option<&'static str> {
+        match self {
+            Tool::Select => None,
+            Tool::Line => Some("line"),
+            Tool::Rect => Some("rect"),
+            Tool::Circle => Some("circle"),
+        }
+    }
 }
 
 pub struct CanvasState {
     zoom: f32,
     pan: Vec2,
+    pub tool: Tool,
     pub drag: Option<Drag>,
     pub hover_world: Option<P>,
     texture: Option<egui::TextureHandle>,
@@ -44,6 +74,7 @@ impl Default for CanvasState {
         Self {
             zoom: 1.0,
             pan: Vec2::ZERO,
+            tool: Tool::Select,
             drag: None,
             hover_world: None,
             texture: None,
@@ -294,6 +325,29 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         );
     }
 
+    // 作図中のプレビュー
+    if let Some(Drag::Create { kind, a, b }) = &app.canvas.drag {
+        let g = match *kind {
+            "line" => Geom::Line { a: *a, b: *b },
+            "rect" => Geom::Rect { x: a.x.min(b.x), y: a.y.min(b.y), w: (b.x - a.x).abs(), h: (b.y - a.y).abs(), r: 0.0 },
+            _ => Geom::Circle { c: *a, r: a.dist(*b) },
+        };
+        for (pts, closed) in g.flatten(tol) {
+            let mut sp: Vec<Pos2> = pts.iter().map(|q| view.to_screen(*q)).collect();
+            if closed && let Some(f) = sp.first().copied() {
+                sp.push(f);
+            }
+            painter.add(Shape::line(sp, Stroke::new(1.5, ACCENT)));
+        }
+        painter.text(
+            view.to_screen(*b) + vec2(10.0, 10.0),
+            egui::Align2::LEFT_TOP,
+            format!("{} , {}", vmon_core::recipe::fmt_num(b.x), vmon_core::recipe::fmt_num(b.y)),
+            egui::FontId::monospace(12.0),
+            ACCENT,
+        );
+    }
+
     // ---- マウス操作 ----
     if panning || space {
         return;
@@ -303,7 +357,10 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     let pressed = ui.input(|i| i.pointer.primary_pressed());
     if pressed && response.hovered() && let Some(hp) = hover {
         let world = view.to_world(hp);
-        if let Some(h) = hovered_handle.clone() {
+        if let Some(kind) = app.canvas.tool.kind() {
+            let a = p(snap_v(world.x, snap), snap_v(world.y, snap));
+            app.canvas.drag = Some(Drag::Create { kind, a, b: a });
+        } else if let Some(h) = hovered_handle.clone() {
             app.canvas.drag = Some(Drag::Handle {
                 handle: h,
                 start: app.recipe.clone(),
@@ -364,6 +421,10 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                         Some(r)
                     }
                 }
+                Drag::Create { b, .. } => {
+                    *b = p(snap_v(world.x, snap), snap_v(world.y, snap));
+                    None
+                }
                 Drag::Body { entity, start_world, start, start_ev, press, moved, last } => {
                     *moved |= press.distance(pos) > 2.0;
                     if !*moved {
@@ -394,6 +455,19 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         let (entity, last, moved) = match drag {
             Drag::Handle { handle, last, moved, .. } => (handle.entity, last, moved),
             Drag::Body { entity, last, moved, .. } => (entity, last, moved),
+            Drag::Create { kind, a, b } => {
+                let id = app.recipe.fresh_id(kind);
+                match entity_from_drag(kind, id.clone(), a, b) {
+                    Some(e) => {
+                        app.edit(None, |r| r.entities.push(e));
+                        app.selected = Some(app.recipe.entities.len() - 1);
+                        app.canvas.tool = Tool::Select;
+                        app.set_status(true, format!("図形「{id}」を追加しました（値は数値です。インスペクタで式に書き換えられます）"));
+                    }
+                    None => app.set_status(false, "小さすぎるため図形を作りませんでした（ドラッグして大きさを決めます）"),
+                }
+                return;
+            }
         };
         if moved {
             let id = app.recipe.entities.get(entity).map(|e| e.id.clone()).unwrap_or_default();
@@ -429,11 +503,15 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     if response.hovered() {
         let cursor = if app.canvas.drag.is_some() {
             CursorIcon::Grabbing
-        } else if hovered_handle.is_some() {
+        } else if app.canvas.tool != Tool::Select || hovered_handle.is_some() {
             CursorIcon::Crosshair
         } else {
             CursorIcon::Default
         };
         ui.ctx().set_cursor_icon(cursor);
     }
+}
+
+fn snap_v(v: f64, step: Option<f64>) -> f64 {
+    snap(v, step)
 }
