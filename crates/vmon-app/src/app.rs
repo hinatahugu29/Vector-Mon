@@ -92,6 +92,8 @@ pub struct VectorMonApp {
     pub set: Option<crate::setview::SetState>,
     /// 画素の揃いを調べる大きさ（0 ならキャンバスの大きさ）。
     pub pixel_size: u32,
+    /// AI への修正依頼のウィンドウ（開いているか、依頼の文）。
+    pub ai_window: (bool, String),
 }
 
 impl VectorMonApp {
@@ -129,6 +131,7 @@ impl VectorMonApp {
             },
             set: None,
             pixel_size: 0,
+            ai_window: (false, String::new()),
         };
         if let Some(p) = initial {
             app.open_path(p);
@@ -645,6 +648,10 @@ impl VectorMonApp {
                     ui.close();
                     self.copy_guide(ctx);
                 }
+                if ui.button("修正依頼文を作る（問題＋レシピ）...").clicked() {
+                    ui.close();
+                    self.ai_window.0 = true;
+                }
                 if ui.button("今のレシピをコピー（修正依頼用）").clicked() {
                     ui.close();
                     self.copy_json(ctx);
@@ -861,5 +868,48 @@ impl eframe::App for VectorMonApp {
             .frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(40, 44, 54)))
             .show(ui, |ui| show_canvas(self, ui));
         self.json_window(&ctx);
+        self.ai_request_window(&ctx);
+    }
+}
+
+impl VectorMonApp {
+    /// AI への修正依頼文を作るウィンドウ。アプリが見つけた問題と今のレシピに、人の依頼を添える。
+    fn ai_request_window(&mut self, ctx: &egui::Context) {
+        if !self.ai_window.0 {
+            return;
+        }
+        let mut open = true;
+        let mut copy = false;
+        let text = vmon_core::ai::fix_request(&self.recipe, &self.ev, &self.ai_window.1);
+        egui::Window::new("AI に修正を頼む").open(&mut open).default_width(520.0).show(ctx, |ui| {
+            ui.label("依頼（任意）: 例「タブをもう少し広く」「線を細めに」");
+            ui.add(egui::TextEdit::multiline(&mut self.ai_window.1).desired_rows(3).desired_width(f32::INFINITY));
+            ui.separator();
+            match &text {
+                Some(t) => {
+                    let n = t.lines().filter(|l| l.starts_with("- [")).count();
+                    ui.label(if n > 0 { format!("アプリが見つけた問題 {n} 件と今のレシピを添えます") } else { "問題は見つかっていません。依頼と今のレシピを添えます".into() });
+                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(t.as_str()).monospace().small()).wrap());
+                    });
+                    if ui.button("依頼文をコピー").clicked() {
+                        copy = true;
+                    }
+                    ui.label(
+                        egui::RichText::new("チャット AI に貼り付け、返ってきた JSON は「AI → AI の返答を貼り付けて適用」で取り込めます")
+                            .color(crate::widgets::COLOR_DIM)
+                            .small(),
+                    );
+                }
+                None => {
+                    ui.colored_label(crate::widgets::COLOR_OK, "✔ エラー・満たしていない拘束・にじむ辺はありません。依頼を書くと依頼文を作れます");
+                }
+            }
+        });
+        if copy && let Some(t) = text {
+            ctx.copy_text(t);
+            self.set_status(true, "修正依頼文をコピーしました。チャット AI に貼り付けてください");
+        }
+        self.ai_window.0 = open;
     }
 }

@@ -22,6 +22,8 @@ Vector-Mon CLI（試作）
   vector-mon-cli set <set.json> [--out <dir>] [--no-svg] [--outline] [--png N] [--fg #rrggbb]
       アイコンセットの各アイコンを共通パラメータで評価して表示する。--out を付けると一括で書き出す
       （name.svg、--outline で name-outline.svg、--png で name.png）
+  vector-mon-cli fix-request <recipe.json | -> [依頼の文]
+      エラー・満たしていない拘束・にじむ辺と今のレシピを、チャット AI への修正依頼文として表示する
   vector-mon-cli guide
       チャット AI 向けのレシピ説明書を表示する
 ";
@@ -173,6 +175,15 @@ fn run() -> Result<bool, String> {
                 }
             }
             Ok(ok)
+        }
+        Some("fix-request") => {
+            let r = read_recipe(args.get(1).ok_or(USAGE)?)?;
+            let req = args.get(2..).map(|a| a.join(" ")).unwrap_or_default();
+            match vmon_core::ai::fix_request(&r, &evaluate(&r), &req) {
+                Some(t) => print!("{t}"),
+                None => println!("問題は見つかりませんでした（依頼の文を付けると依頼文を作ります）"),
+            }
+            Ok(true)
         }
         Some("guide") => {
             print!("{GUIDE}");
