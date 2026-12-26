@@ -71,7 +71,12 @@ pub(super) fn param_row(ui: &mut egui::Ui, app: &mut VectorMonApp, i: usize, pre
             let field = NumField::new(ui, ("param", i), &prm.value, 70.0).step(prm.step).range(prm.min, prm.max);
             if let Some(NumEdit { value: n, gesture }) = field.show(ui) {
                 let key = format!("param-num-{i}");
-                app.edit(gesture.then_some(key.as_str()), |r| r.parameters.0[i].value = n);
+                // 範囲の外の値を入力したら、範囲をその値まで広げる（スクロール・ドラッグは範囲内に止まる）
+                let mut widened = None;
+                app.edit(gesture.then_some(key.as_str()), |r| widened = r.parameters.0[i].set_value_widening(n));
+                if let Some(m) = widened {
+                    app.set_status(true, format!("${} の範囲を広げました（{m}）", prm.name));
+                }
             }
         });
     });

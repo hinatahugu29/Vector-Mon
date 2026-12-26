@@ -398,3 +398,19 @@ fn polygon_center_is_a_snap_target_and_polygons_can_be_drawn() {
     assert_eq!(e.rotation, Some(Num::Lit(45.0)));
     assert!(entity_from_drag("polygon", "g".into(), p(12.0, 12.0), p(12.1, 12.0)).is_none());
 }
+
+#[test]
+fn typing_a_value_outside_the_range_widens_it() {
+    use vmon_core::recipe::Param;
+    let mut prm = Param { name: "hole_r".into(), value: Num::Lit(2.5), min: Some(1.0), max: Some(4.0), step: Some(0.25), group: None };
+    assert_eq!(prm.set_value_widening(Num::Lit(3.0)), None, "範囲内ならそのまま");
+    assert_eq!((prm.min, prm.max), (Some(1.0), Some(4.0)));
+    assert_eq!(prm.set_value_widening(Num::Lit(6.0)).as_deref(), Some("max を 6 に"));
+    assert_eq!((prm.value.clone(), prm.max), (Num::Lit(6.0), Some(6.0)));
+    assert_eq!(prm.set_value_widening(Num::Lit(0.5)).as_deref(), Some("min を 0.5 に"));
+    assert_eq!(prm.min, Some(0.5));
+    // 式や、範囲を書いていないパラメータは広げない
+    let mut free = Param { name: "k".into(), value: Num::Lit(1.0), min: None, max: None, step: None, group: None };
+    assert_eq!(free.set_value_widening(Num::Lit(100.0)), None);
+    assert_eq!(free.max, None);
+}

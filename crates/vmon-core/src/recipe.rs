@@ -125,6 +125,26 @@ pub struct Param {
     pub group: Option<String>,
 }
 
+impl Param {
+    /// 値を変える。数値が範囲（min〜max）の外なら、その値まで範囲を広げる。
+    /// 戻り値は広げた範囲の説明（「max を 6 に」など。広げなければ None）。
+    pub fn set_value_widening(&mut self, value: Num) -> Option<String> {
+        let mut msg = None;
+        if let Num::Lit(v) = value {
+            if self.max.is_some_and(|m| v > m) {
+                self.max = Some(v);
+                msg = Some(format!("max を {} に", fmt_num(v)));
+            }
+            if self.min.is_some_and(|m| v < m) {
+                self.min = Some(v);
+                msg = Some(format!("min を {} に", fmt_num(v)));
+            }
+        }
+        self.value = value;
+        msg
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum ParamRepr {
