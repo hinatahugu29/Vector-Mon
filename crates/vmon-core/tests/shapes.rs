@@ -304,3 +304,27 @@ fn axis_lock_and_square() {
     assert_eq!(square_corner(p(2.0, 2.0), p(10.0, 5.0)), p(10.0, 10.0));
     assert_eq!(square_corner(p(10.0, 10.0), p(7.0, 2.0)), p(2.0, 2.0));
 }
+
+/// 吸着先: ほかの図形の点（複製の点も）、近いものを選ぶ、図形の移動では点が吸着先に乗るよう動きを直す。
+#[test]
+fn snap_targets_and_offsets() {
+    use vmon_core::edit::{nearest_target, snap_offset, snap_targets};
+    let mut r = recipe(r#"{ "id": "a", "type": "line", "x1": 2, "y1": 2, "x2": 8, "y2": 2 },
+                          { "id": "b", "type": "circle", "cx": 16, "cy": 16, "r": 3 }"#);
+    r.modifiers = vec![vmon_core::recipe::Modifier { kind: "mirror".into(), entities: vec!["a".into()], axis: Some("vertical".into()), at: Some(Num::Lit(12.0)), ..Default::default() }];
+    let ev = evaluate(&r);
+    let t = snap_targets(&r, &ev, Some(1), true);
+    let labels: Vec<&str> = t.iter().map(|t| t.label.as_str()).collect();
+    assert!(labels.contains(&"a.p1") && labels.contains(&"a.mid"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l.starts_with("b.")), "動かしている図形は含めない");
+    // ミラーの複製（x = 24 - x）の端も吸着先
+    let copy = t.iter().find(|t| t.label == "a.p1（複製）").expect("複製の点");
+    assert!(copy.pos.dist(p(22.0, 2.0)) < 1e-9, "{:?}", copy.pos);
+    // 近いもの・範囲外
+    assert_eq!(nearest_target(&t, p(7.7, 2.3), 0.5).map(|t| t.label.as_str()), Some("a.p2"));
+    assert!(nearest_target(&t, p(12.0, 12.0), 0.5).is_none());
+    // 円（中心 16,16）を (-7.8, -14.2) 動かす → 中心がちょうど a.p2 (8, 2) に乗る
+    let (d, hit) = snap_offset(&[p(16.0, 16.0)], p(-7.8, -14.2), &t, 0.5);
+    assert_eq!(hit.map(|t| t.label), Some("a.p2".to_string()));
+    assert!(d.dist(p(-8.0, -14.0)) < 1e-9, "{d:?}");
+}

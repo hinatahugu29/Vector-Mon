@@ -765,3 +765,61 @@ pub fn duplicate_entity(recipe: &mut Recipe, entity: usize, offset: f64) -> usiz
     recipe.entities.insert(entity + 1, e);
     entity + 1
 }
+
+/// 吸着先の点（ほかの図形の名前付きの点: 端・角・中心・頂点など）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SnapTarget {
+    pub pos: P,
+    /// `id.点` （モディファイアの複製なら「（複製）」を付ける）。
+    pub label: String,
+}
+
+/// 吸着先の一覧。`exclude` の図形（動かしている図形）の点は含めない。
+/// モディファイアの複製（ミラー・回転配列）の点も、見えている位置で含める。
+pub fn snap_targets(recipe: &Recipe, ev: &Evaluation, exclude: Option<usize>, include_construction: bool) -> Vec<SnapTarget> {
+    let mut v = Vec::new();
+    for item in &ev.scene {
+        if Some(item.entity) == exclude || (item.construction && !include_construction) {
+            continue;
+        }
+        let id = recipe.entities.get(item.entity).map(|e| e.id.as_str()).unwrap_or("?");
+        for (name, q) in item.geom.named_points() {
+            let pos = item.transform.apply(q);
+            let label = if item.copy { format!("{id}.{name}（複製）") } else { format!("{id}.{name}") };
+            // 同じ位置の点は 1 つにする（中心が重なった円など）
+            if !v.iter().any(|t: &SnapTarget| t.pos.dist(pos) < 1e-9) {
+                v.push(SnapTarget { pos, label });
+            }
+        }
+    }
+    v
+}
+
+/// `q` から `tol` 以内でいちばん近い吸着先。
+pub fn nearest_target(targets: &[SnapTarget], q: P, tol: f64) -> Option<&SnapTarget> {
+    targets
+        .iter()
+        .map(|t| (t, t.pos.dist(q)))
+        .filter(|(_, d)| *d <= tol)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(t, _)| t)
+}
+
+/// 図形を `d` だけ動かすとき、その図形の点のどれかが吸着先に乗るよう `d` を直す。
+/// 戻り値は（直した d, 乗った吸着先）。`points` は動かす前の図形の点。
+pub fn snap_offset(points: &[P], d: P, targets: &[SnapTarget], tol: f64) -> (P, Option<SnapTarget>) {
+    let mut best: Option<(f64, P, &SnapTarget)> = None;
+    for q in points {
+        let moved = q.add(d);
+        if let Some(t) = nearest_target(targets, moved, tol) {
+            let dist = t.pos.dist(moved);
+            if best.is_none_or(|(bd, _, _)| dist < bd) {
+                best = Some((dist, p(t.pos.x - q.x, t.pos.y - q.y), t));
+            }
+        }
+    }
+    match best {
+        Some((_, nd, t)) => (nd, Some(t.clone())),
+        None => (d, None),
+    }
+}

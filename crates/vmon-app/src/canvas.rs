@@ -3,7 +3,7 @@
 use eframe::egui::{
     self, Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
-use vmon_core::edit::{DragResult, Handle, drag_handle, drag_params, entity_from_drag, handles, hit_test, move_entity, snap};
+use vmon_core::edit::{DragResult, Handle, SnapTarget, drag_handle, drag_params, entity_from_drag, handles, hit_test, move_entity, nearest_target, snap, snap_targets};
 use vmon_core::geom::Geom;
 use vmon_core::geom::{Affine, P, lock_axis, p, square_corner};
 use vmon_core::render::{RenderOptions, render_view};
@@ -428,10 +428,12 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         let snap0 = if alt0 || app.settings.snap <= 0.0 { None } else { Some(app.settings.snap) };
         let mut pts = app.canvas.clicks.clone();
         if let Some(w) = app.canvas.hover_world {
-            let mut q = p(snap_v(w.x, snap0), snap_v(w.y, snap0));
+            let targets = if !alt0 && app.settings.object_snap { snap_targets(&app.recipe, &app.ev, None, app.settings.show_construction) } else { Vec::new() };
             // Ctrl: 前の点から縦か横に固定
-            if ui.input(|i| i.modifiers.command) && let Some(l) = app.canvas.clicks.last() {
-                q = lock_axis(*l, q).0;
+            let from = if ui.input(|i| i.modifiers.command) { app.canvas.clicks.last().copied() } else { None };
+            let (q, hit) = place_point(w, snap0, &targets, SNAP_PX / view.scale as f64, from);
+            if let Some(t) = &hit {
+                draw_snap(&painter, &view, t);
             }
             pts.push(q);
         }
@@ -475,16 +477,27 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     }
     let alt = ui.input(|i| i.modifiers.alt);
     let snap = if alt || app.settings.snap <= 0.0 { None } else { Some(app.settings.snap) };
+    // 点への吸着（Alt で切れる）。作図ではすべての図形の点、ドラッグでは動かしている図形を除いた点
+    let osnap = !alt && app.settings.object_snap;
+    let show_c = app.settings.show_construction;
+    let stol = SNAP_PX / view.scale as f64;
+    let draw_targets = if osnap && app.canvas.tool != Tool::Select { snap_targets(&app.recipe, &app.ev, None, show_c) } else { Vec::new() };
+    // 作図ツールで、まだ押していないときも吸着先を示す
+    if app.canvas.drag.is_none()
+        && !(app.canvas.tool.is_click_tool() && !app.canvas.clicks.is_empty())
+        && let Some(w) = app.canvas.hover_world
+        && let Some(t) = nearest_target(&draw_targets, w, stol)
+    {
+        draw_snap(&painter, &view, t);
+    }
     let pressed = ui.input(|i| i.pointer.primary_pressed());
     if pressed && response.hovered() && let Some(hp) = hover {
         app.canvas.param_mode = false;
         let world = view.to_world(hp);
         let ctrl = ui.input(|i| i.modifiers.command);
         if app.canvas.tool.is_click_tool() {
-            let mut q = p(snap_v(world.x, snap), snap_v(world.y, snap));
-            if ctrl && app.canvas.tool == Tool::Polyline && let Some(l) = app.canvas.clicks.last() {
-                q = lock_axis(*l, q).0;
-            }
+            let from = if ctrl && app.canvas.tool == Tool::Polyline { app.canvas.clicks.last().copied() } else { None };
+            let q = place_point(world, snap, &draw_targets, stol, from).0;
             // ダブルクリックの 2 回目は同じ点なので足さない（確定は下の double_clicked で）
             if !app.canvas.clicks.last().is_some_and(|l| l.dist(q) < 1e-9) {
                 app.canvas.clicks.push(q);
@@ -504,7 +517,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             let hit = hit_test(&app.ev, world, tol, app.settings.show_construction);
             app.selected2 = hit.filter(|h| Some(*h) != app.selected);
         } else if let Some(kind) = app.canvas.tool.kind() {
-            let a = p(snap_v(world.x, snap), snap_v(world.y, snap));
+            let a = place_point(world, snap, &draw_targets, stol, None).0;
             app.canvas.drag = Some(Drag::Create { kind, a, b: a });
         } else if let Some(h) = hovered_handle.clone() {
             app.canvas.drag = Some(Drag::Handle {
@@ -544,6 +557,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         // Ctrl: 動きを縦か横の一方に固定する（軸の向きの補助線を出す）
         let lock = ui.input(|i| i.modifiers.command);
         let mut guide: Option<(P, bool)> = None;
+        let mut snapped: Option<SnapTarget> = None;
         if let (Some(drag), Some(pos)) = (app.canvas.drag.as_mut(), ui.input(|i| i.pointer.interact_pos())) {
             let world = view.to_world(pos);
             let mut param_msg: Option<(bool, String)> = None;
@@ -576,16 +590,33 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                         } else {
                             world
                         };
+                        // ほかの図形の点へ吸着（軸固定中は、固定していない向きの座標だけそろえる）
+                        let mut step = snap;
+                        let mut world = world;
+                        if osnap {
+                            let targets = snap_targets(start, start_ev, Some(handle.entity), show_c);
+                            if let Some(t) = nearest_target(&targets, world, stol) {
+                                world = match guide {
+                                    Some((_, true)) => p(t.pos.x, world.y),
+                                    Some((_, false)) => p(world.x, t.pos.y),
+                                    None => t.pos,
+                                };
+                                step = None;
+                                snapped = Some(t.clone());
+                            }
+                        }
                         if shift {
                             by_params(&mut r, start, handle.entity, &handle.name, world, last);
                         } else {
-                            *last = drag_handle(&mut r, start_ev, handle, world, snap);
+                            *last = drag_handle(&mut r, start_ev, handle, world, step);
                         }
                         Some(r)
                     }
                 }
                 Drag::Create { kind, a, b } => {
-                    *b = p(snap_v(world.x, snap), snap_v(world.y, snap));
+                    let (q, hit) = place_point(world, snap, &draw_targets, stol, None);
+                    *b = q;
+                    snapped = hit;
                     if lock {
                         match *kind {
                             // 直線は縦か横、矩形は正方形
@@ -613,14 +644,30 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                         } else {
                             world
                         };
-                        let d = p(world.x - start_world.x, world.y - start_world.y);
+                        let mut d = p(world.x - start_world.x, world.y - start_world.y);
+                        let mut step = snap;
+                        if osnap && let Some(Ok(ee)) = start_ev.entities.get(*entity) {
+                            // 図形の点（端・角・中心）のどれかが、ほかの図形の点に乗るよう動きを直す
+                            let pts: Vec<P> = ee.geom.named_points().into_iter().map(|(_, q)| q).collect();
+                            let targets = snap_targets(start, start_ev, Some(*entity), show_c);
+                            let (nd, hit) = vmon_core::edit::snap_offset(&pts, d, &targets, stol);
+                            if hit.is_some() {
+                                d = match guide {
+                                    Some((_, true)) => p(nd.x, d.y),
+                                    Some((_, false)) => p(d.x, nd.y),
+                                    None => nd,
+                                };
+                                step = None;
+                                snapped = hit;
+                            }
+                        }
                         if shift {
                             if let Some(h0) = handles(start, start_ev, *entity).into_iter().next() {
                                 let to = p(h0.pos.x + d.x, h0.pos.y + d.y);
                                 by_params(&mut r, start, *entity, &h0.name, to, last);
                             }
                         } else {
-                            *last = move_entity(&mut r, start_ev, *entity, d, snap);
+                            *last = move_entity(&mut r, start_ev, *entity, d, step);
                         }
                         Some(r)
                     }
@@ -633,6 +680,9 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                 let s = view.to_screen(o);
                 let (a, b) = if horiz { (pos2(rect.left(), s.y), pos2(rect.right(), s.y)) } else { (pos2(s.x, rect.top()), pos2(s.x, rect.bottom())) };
                 painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.0, ACCENT), 6.0, 4.0));
+            }
+            if let Some(t) = &snapped {
+                draw_snap(&painter, &view, t);
             }
             if let Some((ok, m)) = param_msg {
                 app.set_status(ok, m);
@@ -698,6 +748,32 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         ui.ctx().set_cursor_icon(cursor);
     }
 }
+
+/// 点への吸着の届く範囲（画面のピクセル）。
+const SNAP_PX: f64 = 8.0;
+
+/// 作図の点: 吸着先が近ければそこ、なければグリッド。`lock_from` があれば、その点から縦か横に固定する
+/// （吸着先の座標は、固定していない向きだけ使われる）。
+fn place_point(world: P, grid: Option<f64>, targets: &[SnapTarget], tol: f64, lock_from: Option<P>) -> (P, Option<SnapTarget>) {
+    let hit = nearest_target(targets, world, tol).cloned();
+    let mut q = match &hit {
+        Some(t) => t.pos,
+        None => p(snap_v(world.x, grid), snap_v(world.y, grid)),
+    };
+    if let Some(l) = lock_from {
+        q = lock_axis(l, q).0;
+    }
+    (q, hit)
+}
+
+/// 吸着した点の印（輪と、どの点か）。
+fn draw_snap(painter: &egui::Painter, view: &View, t: &SnapTarget) {
+    let s = view.to_screen(t.pos);
+    painter.circle_stroke(s, 7.0, Stroke::new(2.0, SNAP_COLOR));
+    painter.text(s + vec2(10.0, 8.0), egui::Align2::LEFT_TOP, &t.label, egui::FontId::monospace(11.0), SNAP_COLOR);
+}
+
+const SNAP_COLOR: Color32 = Color32::from_rgb(52, 211, 153);
 
 fn snap_v(v: f64, step: Option<f64>) -> f64 {
     snap(v, step)
@@ -766,10 +842,13 @@ mod tests {
     /// キャンバスで a → b（ワールド座標）へドラッグする。`ctrl` は動かしている間ずっと押す。
     /// 実機の操作ツールでは修飾キーが届かないので、egui への入力を直接作って確かめる。
     fn drag(app: &mut VectorMonApp, a: P, b: P, ctrl: bool) {
+        drag_with(app, a, b, egui::Modifiers { ctrl, command: ctrl, ..Default::default() });
+    }
+
+    fn drag_with(app: &mut VectorMonApp, a: P, b: P, mods: egui::Modifiers) {
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
         let mut area = Rect::NOTHING;
-        let mods = egui::Modifiers { ctrl, command: ctrl, ..Default::default() };
         let (w, h) = (app.ev.width as f32, app.ev.height as f32);
         let to_screen = move |q: P, area: Rect| {
             let scale = (area.width() / w).min(area.height() / h) * 0.88;
@@ -860,6 +939,42 @@ mod tests {
         drag(&mut app, p(12.0, 18.0), p(12.0, 18.0), true);
         assert_eq!(app.selected2, Some(1));
         assert_eq!(app.recipe, before);
+    }
+
+    #[test]
+    fn snaps_to_points_of_other_shapes() {
+        let base = r#"{ "id": "a", "type": "line", "x1": 2, "y1": 2.7, "x2": 8.3, "y2": 2.7 }, { "id": "box", "type": "rect", "x": 4, "y": 10, "w": 10, "h": 6 }"#;
+        // 直線の作図は、矩形の角 (14, 16) から始まる（少し外して押しても）
+        let mut app = app_with(base);
+        app.canvas.tool = Tool::Line;
+        drag(&mut app, p(14.2, 15.8), p(20.0, 20.0), false);
+        let l = app.recipe.entities.last().unwrap();
+        assert_eq!((lit(&l.x1), lit(&l.y1)), (14.0, 16.0));
+        // 点のドラッグは、グリッドにない点 (8.3, 2.7) にもちょうど乗る
+        let mut app = app_with(&format!(r#"{base}, {{ "id": "b", "type": "line", "x1": 20, "y1": 20, "x2": 16, "y2": 8 }}"#));
+        app.selected = Some(2);
+        drag(&mut app, p(16.0, 8.0), p(8.45, 2.55), false);
+        let b = &app.recipe.entities[2];
+        assert_eq!((lit(&b.x2), lit(&b.y2)), (8.3, 2.7));
+        // 図形の移動: 円の中心が a の端 (8.3, 2.7) に乗る
+        let mut app = app_with(&format!(r#"{base}, {{ "id": "c", "type": "circle", "cx": 18, "cy": 6, "r": 2 }}"#));
+        app.selected = Some(2);
+        drag(&mut app, p(18.0, 8.0), p(8.4, 4.6), false);
+        let c = &app.recipe.entities[2];
+        assert_eq!((lit(&c.cx), lit(&c.cy)), (8.3, 2.7));
+        // Alt を押している間は吸着しない（グリッドも切れる）
+        let mut app = app_with(&format!(r#"{base}, {{ "id": "b", "type": "line", "x1": 20, "y1": 20, "x2": 16, "y2": 8 }}"#));
+        app.selected = Some(2);
+        drag_with(&mut app, p(16.0, 8.0), p(8.45, 2.55), egui::Modifiers { alt: true, ..Default::default() });
+        let b = &app.recipe.entities[2];
+        assert!((lit(&b.x2) - 8.3).abs() > 1e-6, "吸着していない");
+        // 設定で切ると、グリッドだけ
+        let mut app = app_with(&format!(r#"{base}, {{ "id": "b", "type": "line", "x1": 20, "y1": 20, "x2": 16, "y2": 8 }}"#));
+        app.selected = Some(2);
+        app.settings.object_snap = false;
+        drag(&mut app, p(16.0, 8.0), p(8.45, 2.55), false);
+        let b = &app.recipe.entities[2];
+        assert_eq!((lit(&b.x2), lit(&b.y2)), (8.5, 2.5));
     }
 
     #[test]

@@ -40,6 +40,8 @@ pub struct Settings {
     /// 合成後の輪郭（輪郭 SVG で書き出される形）をキャンバスに重ねる
     pub show_outline: bool,
     pub auto_solve: bool,
+    /// ドラッグ・作図でほかの図形の点（端・角・中心）に吸着する
+    pub object_snap: bool,
     pub png_size: u32,
 }
 
@@ -53,6 +55,7 @@ impl Default for Settings {
             show_construction: true,
             show_outline: false,
             auto_solve: true,
+            object_snap: true,
             png_size: 512,
         }
     }

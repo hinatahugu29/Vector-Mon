@@ -900,6 +900,8 @@ impl VectorMonApp {
                         ui.selectable_value(&mut self.settings.snap, *s, snap_label(*s));
                     }
                 });
+            ui.checkbox(&mut self.settings.object_snap, "点に吸着")
+                .on_hover_text("ドラッグ・作図で、ほかの図形の端・角・中心・頂点に吸い付きます（Alt を押している間は吸着もグリッドも切れます）");
             ui.checkbox(&mut self.settings.auto_solve, "ドラッグ後に拘束を解く");
             ui.separator();
             if ui.button("JSON").on_hover_text("レシピ JSON を表示・編集").clicked() {
