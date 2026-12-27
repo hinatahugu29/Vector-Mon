@@ -26,6 +26,51 @@ pub(super) fn parse_ids(s: &str) -> Vec<String> {
 }
 
 /// モディファイア（ミラー・回転配列・引き算・交差）の一覧と編集。
+/// 欄の id の一覧で `id` を付ける・外す。結果は図形の並び順で、図形の一覧にない id（打ち間違いなど）は後ろに残す。
+pub(super) fn toggle_id(all: &[String], cur: &[String], id: &str, on: bool) -> Vec<String> {
+    let mut v: Vec<String> = all.iter().filter(|x| if x.as_str() == id { on } else { cur.contains(x) }).cloned().collect();
+    v.extend(cur.iter().filter(|x| !all.contains(x)).cloned());
+    v
+}
+
+/// 図形の一覧から選ぶ ▼（印の付け外しで欄に足す・外す）。`blocked` の図形は選べない（理由を添える）。
+/// 選び直したら、レシピの並び順の id の一覧を返す（一覧にない id は後ろに残す）。
+/// 行にカーソルを乗せると、その図形をキャンバスで強調する。
+pub(super) fn id_picker(app: &mut VectorMonApp, ui: &mut egui::Ui, cur: &[String], blocked: &[String], blocked_why: &str) -> Option<Vec<String>> {
+    let mut out = None;
+    let menu = egui::containers::menu::MenuButton::new("▼")
+        .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside));
+    let (resp, _) = menu.ui(ui, |ui| {
+        ui.label(RichText::new("印を付けた図形が入ります").small().color(COLOR_DIM));
+        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+            let ents: Vec<(String, String, bool, bool)> =
+                app.recipe.entities.iter().map(|e| (e.id.clone(), e.kind.clone(), e.construction, e.hidden)).collect();
+            for (i, (id, kind, construction, hidden)) in ents.iter().enumerate() {
+                let mut on = cur.contains(id);
+                let mut text = format!("{id}  {}", kind_label(kind));
+                if *construction {
+                    text.push_str("（補助線）");
+                }
+                if *hidden {
+                    text.push_str("（非表示）");
+                }
+                let is_blocked = blocked.contains(id);
+                let r = ui.add_enabled(!is_blocked, egui::Checkbox::new(&mut on, text));
+                let r = if is_blocked { r.on_disabled_hover_text(blocked_why) } else { r };
+                if r.hovered() {
+                    app.highlight.push((i, None));
+                }
+                if r.changed() {
+                    let all: Vec<String> = ents.iter().map(|(x, ..)| x.clone()).collect();
+                    out = Some(toggle_id(&all, cur, id, on));
+                }
+            }
+        });
+    });
+    resp.on_hover_text("図形の一覧から選ぶ");
+    out
+}
+
 pub(super) fn modifiers_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     section(ui, "モディファイア");
     if app.recipe.modifiers.is_empty() {
@@ -65,6 +110,15 @@ pub(super) fn modifiers_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             } else if let Some(s) = text_field(ui, ("mod_ent", mi), &ids_text(&m.entities), 150.0, "id, id") {
                 let ids = parse_ids(&s);
                 app.edit(None, |r| r.modifiers[mi].entities = ids);
+            }
+            let blocked = if is_bool { m.cutters.clone() } else { Vec::new() };
+            if let Some(ids) = id_picker(app, ui, &m.entities, &blocked, "型の図形です（切られる図形と型の両方にはできません）") {
+                if is_bool && ids.is_empty() {
+                    // 空にすると「型より前の全部」の意味に変わるので、印の方で切り替えてもらう
+                    app.set_status(false, "切られる図形を空にはできません（型より前を全部切るときは、下の印を付けてください）");
+                } else {
+                    app.edit(None, |r| r.modifiers[mi].entities = ids);
+                }
             }
             if ui.add_enabled(!sel_ids.is_empty(), egui::Button::new("選択を入れる").small()).on_hover_text(&put_tip).on_disabled_hover_text(&put_tip).clicked() {
                 let ids = sel_ids.clone();
@@ -106,6 +160,9 @@ pub(super) fn modifiers_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                     ui.label("型の図形");
                     if let Some(s) = text_field(ui, ("mod_cut", mi), &ids_text(&m.cutters), 150.0, "id, id") {
                         let ids = parse_ids(&s);
+                        app.edit(None, |r| r.modifiers[mi].cutters = ids);
+                    }
+                    if let Some(ids) = id_picker(app, ui, &m.cutters, &m.entities, "切られる図形です（切られる図形と型の両方にはできません）") {
                         app.edit(None, |r| r.modifiers[mi].cutters = ids);
                     }
                     if ui.add_enabled(!sel_ids.is_empty(), egui::Button::new("選択を入れる").small()).on_hover_text(&put_tip).on_disabled_hover_text(&put_tip).clicked() {
@@ -182,4 +239,21 @@ pub(super) fn modifiers_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             app.add_modifier(&kind);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::toggle_id;
+
+    #[test]
+    fn toggling_keeps_shape_order_and_unknown_ids() {
+        let all: Vec<String> = ["body", "tab", "badge"].map(String::from).to_vec();
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // 足すと図形の並び順に入る
+        assert_eq!(toggle_id(&all, &s(&["badge"]), "body", true), s(&["body", "badge"]));
+        // 外す
+        assert_eq!(toggle_id(&all, &s(&["body", "badge"]), "badge", false), s(&["body"]));
+        // 一覧にない id は消さずに後ろに残す
+        assert_eq!(toggle_id(&all, &s(&["nope", "tab"]), "body", true), s(&["body", "tab", "nope"]));
+    }
 }
