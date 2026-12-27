@@ -6,7 +6,7 @@ Grid-Mon（グリッドとレシピ JSON でロゴを作る）の兄弟アプリ
 - レシピ JSON が正本。画面の図形はレシピから毎回生成されます
 - 寸法には数値のほか `$padding`、`12 - $padding`、`@lens.cx` のような安全な式を書けます
 - 拘束（水平・垂直・一致・対称・等しい・接線・距離・角度・同心など）は毎回判定し、✔ / ✖ / ？（未評価）で表示します
-- 汎用ベクターエディタは目指しません。設計は [docs/design.md](docs/design.md)
+- 汎用ベクターエディタは目指しません。設計は [docs/design.md](docs/design.md)、作業の引き継ぎは [docs/handoff.md](docs/handoff.md)
 
 ## 構成
 
