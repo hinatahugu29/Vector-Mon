@@ -3,7 +3,7 @@
 use eframe::egui::{
     self, Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
-use vmon_core::edit::{DragResult, Handle, SnapTarget, drag_handle, drag_params, entity_from_drag, handles, hit_test, move_entity, nearest_target, snap, snap_targets};
+use vmon_core::edit::{DragResult, Handle, STAR_INNER, STAR_SIDES, SnapTarget, drag_handle, drag_params, entity_from_drag, handles, hit_test, move_entity, nearest_target, snap, snap_targets};
 use vmon_core::geom::Geom;
 use vmon_core::geom::{Affine, P, lock_angle, p, round_radius, square_corner};
 use vmon_core::render::{RenderOptions, render_view};
@@ -45,6 +45,8 @@ pub enum Tool {
     Ellipse,
     /// 中心から最初の頂点へドラッグして正多角形。
     Polygon,
+    /// 中心から外側の頂点へドラッグして星（角 5 つ）。
+    Star,
     /// クリックで頂点を置く（ダブルクリック・Enter で確定、Esc で取り消し）。
     Polyline,
     /// 3 点（始点・通過点・終点）をクリックして円弧。
@@ -52,13 +54,14 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 8] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 9] = [
         (Tool::Select, "選択", "V"),
         (Tool::Line, "直線", "L"),
         (Tool::Rect, "矩形", "R"),
         (Tool::Circle, "円", "C"),
         (Tool::Ellipse, "楕円", "E"),
         (Tool::Polygon, "多角形", "G"),
+        (Tool::Star, "星", "S"),
         (Tool::Polyline, "折れ線", "P"),
         (Tool::Arc3, "円弧 3 点", "A"),
     ];
@@ -74,6 +77,7 @@ impl Tool {
             Tool::Circle => Some("circle"),
             Tool::Ellipse => Some("ellipse"),
             Tool::Polygon => Some("polygon"),
+            Tool::Star => Some("star"),
         }
     }
 }
@@ -405,6 +409,11 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             "rect" => Geom::Rect { x: a.x.min(b.x), y: a.y.min(b.y), w: (b.x - a.x).abs(), h: (b.y - a.y).abs(), r: 0.0 },
             "ellipse" => Geom::Ellipse { c: *a, rx: (b.x - a.x).abs(), ry: (b.y - a.y).abs() },
             "polygon" => Geom::Polyline { pts: vmon_core::geom::polygon_points(*a, a.dist(*b), POLYGON_SIDES, (b.y - a.y).atan2(b.x - a.x).to_degrees(), None), closed: true },
+            "star" => {
+                let r = a.dist(*b);
+                let pts = vmon_core::geom::polygon_points(*a, r, STAR_SIDES, (b.y - a.y).atan2(b.x - a.x).to_degrees(), Some(r * STAR_INNER));
+                Geom::Polyline { pts, closed: true }
+            }
             _ => Geom::Circle { c: *a, r: a.dist(*b) },
         };
         for (pts, closed) in g.flatten(tol) {
@@ -427,6 +436,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                     "circle" => "（Ctrl で半径をグリッドの刻みに）",
                     "ellipse" => "（Ctrl で円に）",
                     "polygon" => "（Ctrl で頂点を縦横・45° に）",
+                    "star" => "（Ctrl で頂点を縦横・45° に。内側の半径はあとで点で動かせます）",
                     _ => "",
                 }
             ),
@@ -650,7 +660,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                     if lock {
                         match *kind {
                             // 直線・多角形の頂点は縦・横・45°、矩形・楕円は正方形・円
-                            "line" | "polygon" => {
+                            "line" | "polygon" | "star" => {
                                 let (q, dir) = lock_angle(*a, *b, if snapped.is_some() { None } else { snap });
                                 *b = q;
                                 guide = Some((*a, dir));
@@ -1099,6 +1109,38 @@ mod tests {
         drag(&mut app, p(12.0, 12.0), p(18.4, 15.1), false);
         let e = app.recipe.entities.last().unwrap();
         assert!((lit(&e.rx) - 6.3).abs() < 1e-9 && (lit(&e.ry) - 3.2).abs() < 1e-9, "{} {}", lit(&e.rx), lit(&e.ry));
+    }
+
+    #[test]
+    fn star_tool_and_polygon_vertex_rotates() {
+        // 星: 中心から外側の頂点へ。角 5 つ、内側の半径は 0.45 倍
+        let mut app = app_with("");
+        app.canvas.tool = Tool::Star;
+        drag(&mut app, p(12.0, 12.0), p(12.0, 2.0), false);
+        let e = app.recipe.entities.last().expect("星ができる");
+        assert_eq!(e.kind, "polygon");
+        assert_eq!((lit(&e.r), lit(&e.sides), lit(&e.inner), lit(&e.rotation)), (10.0, 5.0, 4.5, -90.0));
+        assert!(e.id.starts_with("star"), "{}", e.id);
+        // 多角形の頂点の点: 動かすと大きさと向きが変わる（スナップ中の向きは 15° 刻み）
+        let mut app = app_with(r#"{ "id": "hex", "type": "polygon", "cx": 12, "cy": 12, "r": 6, "sides": 6 }"#);
+        app.selected = Some(0);
+        drag(&mut app, p(12.0, 6.0), p(18.1, 11.6), false);
+        let e = &app.recipe.entities[0];
+        assert_eq!(lit(&e.rotation), 0.0, "-3.7° → 0°");
+        assert_eq!(lit(&e.r), 6.0);
+        // 向きが式なら大きさだけ変わる
+        let r = Recipe::from_json_str(
+            r#"{ "format": "vector-mon/recipe", "version": 1, "canvas": { "width": 24, "height": 24 },
+                 "parameters": { "a": -90 },
+                 "entities": [{ "id": "hex", "type": "polygon", "cx": 12, "cy": 12, "r": 6, "sides": 6, "rotation": "$a" }] }"#,
+        )
+        .unwrap();
+        let mut app = VectorMonApp::with_state(Settings::default(), r);
+        app.selected = Some(0);
+        drag(&mut app, p(12.0, 6.0), p(16.0, 4.0), false);
+        let e = &app.recipe.entities[0];
+        assert!(matches!(e.rotation, Some(Num::Expr(_))));
+        assert_eq!(lit(&e.r), 9.0, "√(16+64) ≈ 8.94 → 9");
     }
 
     #[test]

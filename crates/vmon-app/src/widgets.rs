@@ -55,7 +55,9 @@ impl<'a> NumField<'a> {
         self
     }
     pub fn range(mut self, min: Option<f64>, max: Option<f64>) -> Self {
-        self.range = (min.unwrap_or(f64::NEG_INFINITY), max.unwrap_or(f64::INFINITY));
+        let (lo, hi) = (min.unwrap_or(f64::NEG_INFINITY), max.unwrap_or(f64::INFINITY));
+        // レシピに逆さの範囲（min > max）が書かれていても、丸め（clamp）が落ちないように並べ直す
+        self.range = if lo <= hi { (lo, hi) } else { (hi, lo) };
         self
     }
     /// 空欄の確定も返す（省略できる項目用。値は空の式）。

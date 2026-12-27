@@ -24,6 +24,8 @@ pub enum HandleKind {
     Trim { key: String },
     /// 星の内側の半径（中心からの距離で inner を変える）。
     Inner,
+    /// 正多角形・星の最初の頂点（中心からの距離で r、向きで rotation を変える。スナップ中の向きは 15° 刻み）。
+    Vertex,
     /// 角丸の半径（`corner` 番目の頂点から辺に沿った距離で round を変える）。
     Round { corner: usize },
 }
@@ -83,7 +85,7 @@ fn base_handles(recipe: &Recipe, ee: &crate::eval::EntityEval, entity: usize) ->
         let pt = HandleKind::Point { x: "cx".into(), y: "cy".into() };
         return vec![
             mk(recipe, entity, "center", c, pt, &["cx", "cy"]),
-            mk(recipe, entity, "radius", p(c.x + r * a.cos(), c.y + r * a.sin()), HandleKind::Radius, &["r"]),
+            mk(recipe, entity, "radius", p(c.x + r * a.cos(), c.y + r * a.sin()), HandleKind::Vertex, &["r", "rotation"]),
         ];
     }
     geom_handles(recipe, entity, &ee.geom)
@@ -314,6 +316,22 @@ pub fn drag_handle(
                     t.max(ee.value("trim_start").unwrap_or(0.0) + 0.05).min(1.0)
                 };
                 write(recipe, h.entity, key, t, &mut res);
+            }
+        }
+        HandleKind::Vertex => {
+            let c = p(ee.value("cx").unwrap_or(0.0), ee.value("cy").unwrap_or(0.0));
+            write(recipe, h.entity, "r", snap(to.dist(c), step).max(0.0), &mut res);
+            if to.dist(c) > 1e-9 {
+                let old = ee.value("rotation").unwrap_or(-90.0);
+                let mut a = (to.y - c.y).atan2(to.x - c.x).to_degrees();
+                // 元の値に近い表現（±360）を選ぶ
+                while a - old > 180.0 {
+                    a -= 360.0;
+                }
+                while a - old < -180.0 {
+                    a += 360.0;
+                }
+                write(recipe, h.entity, "rotation", snap(a, step.map(|_| 15.0)), &mut res);
             }
         }
         HandleKind::Inner => {
@@ -730,7 +748,11 @@ pub fn drag_params(
     Ok(changed)
 }
 
-/// キャンバス上のドラッグ（a → b）から新しい図形を作る。小さすぎれば None。
+/// 星の作図の角の数と、内側の半径の割合。
+pub const STAR_SIDES: usize = 5;
+pub const STAR_INNER: f64 = 0.45;
+
+/// キャンバス上のドラッグ（a → b）から新しい図形を作る。小さすぎれば None。`star` は角 5 つの polygon を作る。
 pub fn entity_from_drag(kind: &str, id: String, a: P, b: P) -> Option<crate::recipe::Entity> {
     use crate::recipe::Entity;
     let mut e = Entity::new_default(kind, id);
@@ -766,6 +788,19 @@ pub fn entity_from_drag(kind: &str, id: String, a: P, b: P) -> Option<crate::rec
             let deg = (b.y - a.y).atan2(b.x - a.x).to_degrees();
             (e.cx, e.cy, e.r) = (lit(a.x), lit(a.y), lit(r));
             e.rotation = lit(deg);
+        }
+        "star" => {
+            // 星: 中心から外側の頂点へ（5 つの角、内側の半径は外側の 0.45 倍）
+            let r = a.dist(b);
+            if r < 0.25 {
+                return None;
+            }
+            e = Entity::new_default("polygon", e.id);
+            let deg = (b.y - a.y).atan2(b.x - a.x).to_degrees();
+            (e.cx, e.cy, e.r) = (lit(a.x), lit(a.y), lit(r));
+            e.rotation = lit(deg);
+            e.sides = lit(STAR_SIDES as f64);
+            e.inner = lit(r * STAR_INNER);
         }
         "ellipse" => {
             // 中心から角へドラッグ（rx, ry は縦横のずれ）

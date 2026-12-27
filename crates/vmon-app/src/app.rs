@@ -690,7 +690,7 @@ impl VectorMonApp {
             let (tool, dup, nudge) = ctx.input_mut(|i| {
                 use crate::canvas::Tool;
                 let none = egui::Modifiers::NONE;
-                let tool = [(egui::Key::V, Tool::Select), (egui::Key::L, Tool::Line), (egui::Key::R, Tool::Rect), (egui::Key::C, Tool::Circle), (egui::Key::E, Tool::Ellipse), (egui::Key::G, Tool::Polygon), (egui::Key::P, Tool::Polyline), (egui::Key::A, Tool::Arc3)]
+                let tool = [(egui::Key::V, Tool::Select), (egui::Key::L, Tool::Line), (egui::Key::R, Tool::Rect), (egui::Key::C, Tool::Circle), (egui::Key::E, Tool::Ellipse), (egui::Key::G, Tool::Polygon), (egui::Key::S, Tool::Star), (egui::Key::P, Tool::Polyline), (egui::Key::A, Tool::Arc3)]
                     .into_iter()
                     .find(|(k, _)| i.consume_key(none, *k))
                     .map(|(_, t)| t);

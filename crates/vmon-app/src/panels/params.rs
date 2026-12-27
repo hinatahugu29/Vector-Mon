@@ -80,6 +80,7 @@ pub(super) fn param_row(ui: &mut egui::Ui, app: &mut VectorMonApp, i: usize, pre
             }
         });
     });
+    let range_id = egui::Id::NULL.with(("param_range_open", prm.name.as_str()));
     // 2 行目: スライダー（式なら評価値）と、並べ替え・削除・共通の切り替え
     ui.horizontal(|ui| {
         match prm.value {
@@ -125,6 +126,93 @@ pub(super) fn param_row(ui: &mut egui::Ui, app: &mut VectorMonApp, i: usize, pre
             if ui.add_enabled(prev.is_some(), egui::Button::new("↑").small()).on_hover_text("上へ").clicked() {
                 acts.moved = prev.map(|j| (i, j));
             }
+            let open = ui.data(|d| d.get_temp::<bool>(range_id)).unwrap_or(false);
+            if ui.selectable_label(open, RichText::new("範囲").small()).on_hover_text("最小・最大・刻みを変える（スライダー・ホイール・ドラッグはこの範囲で止まります）").clicked() {
+                ui.data_mut(|d| d.insert_temp(range_id, !open));
+            }
         });
     });
+    // 3 行目（開いたときだけ）: 最小・最大・刻み。空欄なら決めない
+    if ui.data(|d| d.get_temp::<bool>(range_id)).unwrap_or(false) {
+        ui.horizontal(|ui| {
+            for (label, which) in [("最小", RangeKey::Min), ("最大", RangeKey::Max), ("刻み", RangeKey::Step)] {
+                ui.label(RichText::new(label).small());
+                let cur = match which {
+                    RangeKey::Min => prm.min,
+                    RangeKey::Max => prm.max,
+                    RangeKey::Step => prm.step,
+                };
+                let num = cur.map_or(Num::Expr(String::new()), Num::Lit);
+                let mut field = NumField::new(ui, ("param_range", i, label), &num, 52.0).allow_empty();
+                if which == RangeKey::Step {
+                    field = field.step(Some(0.05)).range(Some(0.0), None);
+                }
+                if let Some(NumEdit { value, gesture }) = field.show(ui) {
+                    let v = match value {
+                        Num::Lit(v) => Some(v),
+                        Num::Expr(s) if s.trim().is_empty() => None,
+                        Num::Expr(_) => {
+                            app.set_status(false, "範囲には数値を入れてください（式は使えません）");
+                            continue;
+                        }
+                    };
+                    let key = format!("param-range-{i}-{label}");
+                    app.edit(gesture.then_some(key.as_str()), |r| set_range(&mut r.parameters.0[i], which, v));
+                }
+            }
+        });
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RangeKey {
+    Min,
+    Max,
+    Step,
+}
+
+/// 範囲の 1 項目を変える。最小が最大を超えたら、もう片方もそろえる（範囲が逆さにならないように）。
+/// 刻みは 0 以下なら決めない。
+fn set_range(p: &mut Param, which: RangeKey, v: Option<f64>) {
+    match which {
+        RangeKey::Min => {
+            p.min = v;
+            if let (Some(lo), Some(hi)) = (p.min, p.max)
+                && lo > hi
+            {
+                p.max = Some(lo);
+            }
+        }
+        RangeKey::Max => {
+            p.max = v;
+            if let (Some(lo), Some(hi)) = (p.min, p.max)
+                && lo > hi
+            {
+                p.min = Some(hi);
+            }
+        }
+        RangeKey::Step => p.step = v.filter(|s| *s > 0.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_fields_keep_min_below_max() {
+        let mut p = Param { name: "s".into(), value: Num::Lit(3.0), min: Some(1.0), max: Some(4.0), step: Some(0.5), group: None };
+        set_range(&mut p, RangeKey::Max, Some(10.0));
+        assert_eq!((p.min, p.max), (Some(1.0), Some(10.0)));
+        set_range(&mut p, RangeKey::Min, Some(12.0));
+        assert_eq!((p.min, p.max), (Some(12.0), Some(12.0)), "最小が最大を超えたら最大もそろえる");
+        set_range(&mut p, RangeKey::Max, Some(2.0));
+        assert_eq!((p.min, p.max), (Some(2.0), Some(2.0)));
+        set_range(&mut p, RangeKey::Max, None);
+        assert_eq!(p.max, None, "空欄なら決めない");
+        set_range(&mut p, RangeKey::Step, Some(0.0));
+        assert_eq!(p.step, None, "刻み 0 は決めない");
+        set_range(&mut p, RangeKey::Step, Some(0.25));
+        assert_eq!(p.step, Some(0.25));
+    }
 }
