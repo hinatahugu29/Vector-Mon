@@ -23,6 +23,9 @@ mod windows;
 
 pub const GUIDE: &str = include_str!("../../../docs/recipe-guide.md");
 
+/// 範囲の両端の点検を、最後の編集からこれだけ待ってから作り直す。
+pub const RANGES_WAIT: Duration = Duration::from_millis(300);
+
 /// スナップ刻みの選択肢（0 はなし）。
 pub const SNAP_STEPS: &[f64] = &[0.0, 0.25, 0.5, 1.0];
 
@@ -118,6 +121,8 @@ pub struct VectorMonApp {
     looks_cache: Option<(u64, vmon_core::looks::LookReport)>,
     /// 範囲の両端の点検のキャッシュ（rev が変わったら作り直す）。
     ranges_cache: Option<(u64, vmon_core::ranges::RangeReport)>,
+    /// 最後にレシピを作り直した時刻（範囲の両端の点検を、編集が止まるまで待たせる）。
+    edited_at: Instant,
     pub new_mod_kind: String,
     pub new_constraint: vmon_core::recipe::Constraint,
     /// 開いているアイコンセット（なければ単体のレシピを編集）。
@@ -183,6 +188,7 @@ impl VectorMonApp {
             outline_cache: None,
             looks_cache: None,
             ranges_cache: None,
+            edited_at: Instant::now(),
             new_constraint: vmon_core::recipe::Constraint {
                 kind: "horizontal".into(),
                 enabled: true,
@@ -204,6 +210,7 @@ impl VectorMonApp {
         self.ev = evaluate(&self.recipe);
         self.sync_set();
         self.rev += 1;
+        self.edited_at = Instant::now();
         if let Some(s) = self.selected
             && s >= self.recipe.entities.len()
         {

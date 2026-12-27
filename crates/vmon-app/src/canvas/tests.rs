@@ -735,3 +735,28 @@ fn quick_shift_click_adds_to_a_selected_cutter() {
         assert_eq!(app.selection(), [0, 1], "moved_first {moved_first}: selected {:?} multi {:?}", app.selected, app.multi);
     }
 }
+
+#[test]
+fn range_check_waits_until_editing_stops() {
+    let r = Recipe::from_json_str(
+        r#"{ "format": "vector-mon/recipe", "version": 1, "canvas": { "width": 24, "height": 24 },
+             "parameters": { "len": { "value": 8, "min": 0, "max": 10 } },
+             "entities": [{ "id": "bar", "type": "line", "x1": 6, "y1": 12, "x2": "6 + $len", "y2": 12 }] }"#,
+    )
+    .unwrap();
+    let mut app = VectorMonApp::with_state(Settings::default(), r);
+    // 初めは待たずに作る
+    let (rep, stale) = app.ranges();
+    assert!(!stale);
+    assert_eq!(rep.issues.len(), 1, "len = 0 で bar が消える");
+    // 編集の直後は前の結果のまま（x1 = 7 にすると、len = 0 でも消えなくなる）
+    app.edit(None, |r| r.entities[0].x1 = Some(Num::lit(7.0)));
+    let (rep, stale) = app.ranges();
+    assert!(stale);
+    assert_eq!(rep.issues.len(), 1);
+    // 止まってしばらくすると作り直す
+    std::thread::sleep(crate::app::RANGES_WAIT + std::time::Duration::from_millis(50));
+    let (rep, stale) = app.ranges();
+    assert!(!stale);
+    assert_eq!(rep.issues.len(), 0, "x1 = 7 なら len = 0 でも長さ 1 残るので消えない（作り直した結果）");
+}

@@ -602,7 +602,14 @@ fn checks(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     let size = if app.pixel_size == 0 { natural } else { app.pixel_size };
     let px = vmon_core::pixel::check_pixels(&app.recipe, &app.ev, size);
     let looks = app.looks().clone();
-    let ranges = app.ranges().clone();
+    let (ranges, ranges_stale) = {
+        let (r, s) = app.ranges();
+        (r.clone(), s)
+    };
+    if ranges_stale {
+        // 編集が止まったら作り直すので、そのときにもう一度描く
+        ui.ctx().request_repaint_after(crate::app::RANGES_WAIT);
+    }
     let colors = vmon_core::color::color_notes(&app.recipe, &app.ev);
     let bad = [px.issues.len() + px.notes.len(), looks.issues.len(), ranges.issues.len(), colors.len()].iter().filter(|n| **n > 0).count();
     ui.add_space(6.0);
@@ -617,7 +624,7 @@ fn checks(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     ui.separator();
     pixel_check(app, ui, px, natural, size);
     looks_check(app, ui, looks);
-    ranges_check(app, ui, ranges);
+    ranges_check(app, ui, ranges, ranges_stale);
     if !colors.is_empty() {
         check_block(ui, "chk_color", "色", colors.len(), &format!("注意 {}", colors.len()), "固定色の、明るい背景・暗い背景でのコントラスト（3:1 未満）を調べます", |ui| {
             for n in &colors {
@@ -643,7 +650,7 @@ fn issue_row(app: &mut VectorMonApp, ui: &mut egui::Ui, text: String, col: egui:
     }
 }
 
-fn ranges_check(app: &mut VectorMonApp, ui: &mut egui::Ui, rep: vmon_core::ranges::RangeReport) {
+fn ranges_check(app: &mut VectorMonApp, ui: &mut egui::Ui, rep: vmon_core::ranges::RangeReport, stale: bool) {
     if rep.checked == 0 {
         return;
     }
@@ -652,6 +659,7 @@ fn ranges_check(app: &mut VectorMonApp, ui: &mut egui::Ui, rep: vmon_core::range
         rep.checked
     );
     let status = if rep.issues.is_empty() { "両端でも崩れない".to_string() } else { format!("崩れる端 {}", rep.issues.len()) };
+    let status = if stale { format!("{status}（作り直し待ち）") } else { status };
     check_block(ui, "chk_ranges", "範囲の両端", rep.issues.len(), &status, &hover, |ui| {
         let mut last: Option<(String, vmon_core::ranges::End)> = None;
         for issue in &rep.issues {

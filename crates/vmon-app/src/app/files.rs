@@ -157,13 +157,18 @@ impl VectorMonApp {
         }
     }
 
-    /// パラメータの範囲の両端の点検。編集のたびに作り直す。
-    pub fn ranges(&mut self) -> &vmon_core::ranges::RangeReport {
-        if self.ranges_cache.as_ref().map(|(r, _)| *r) != Some(self.rev) {
+    /// パラメータの範囲の両端の点検。レシピを 2 × パラメータ数だけ作り直すので、
+    /// ドラッグなどで編集が続いている間（最後の編集から 0.3 秒）は前の結果のまま待つ。
+    /// 戻り値の bool は「前の結果のまま（作り直し待ち）」。
+    pub fn ranges(&mut self) -> (&vmon_core::ranges::RangeReport, bool) {
+        let fresh = self.ranges_cache.as_ref().map(|(r, _)| *r) == Some(self.rev);
+        let busy = self.edited_at.elapsed() < RANGES_WAIT;
+        if !fresh && (self.ranges_cache.is_none() || !busy) {
             let rep = vmon_core::ranges::check_ranges(&self.recipe);
             self.ranges_cache = Some((self.rev, rep));
         }
-        &self.ranges_cache.as_ref().unwrap().1
+        let stale = self.ranges_cache.as_ref().map(|(r, _)| *r) != Some(self.rev);
+        (&self.ranges_cache.as_ref().unwrap().1, stale)
     }
 
     /// パラメータを範囲の端の値にしてみる（Undo で戻せる）。
