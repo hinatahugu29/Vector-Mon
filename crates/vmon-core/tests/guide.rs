@@ -45,3 +45,16 @@ fn full_sample_draws_without_errors() {
     let r = Recipe::from_ai_text(&block).expect("虫眼鏡の例が読める");
     assert!(errors(&r).is_empty(), "{:?}", errors(&r));
 }
+
+#[test]
+fn references_keep_their_shape_id() {
+    // `.right` や ".p1.x" のように、図形の id が抜けた参照を書いていないか
+    let bad: Vec<&str> = GUIDE
+        .lines()
+        .filter(|l| {
+            let b = l.as_bytes();
+            b.windows(3).any(|w| (w[0] == b'`' || w[0] == b'"') && w[1] == b'.' && w[2].is_ascii_alphabetic())
+        })
+        .collect();
+    assert!(bad.is_empty(), "id の抜けた参照: {bad:#?}");
+}
