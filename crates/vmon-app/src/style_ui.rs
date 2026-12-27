@@ -5,7 +5,7 @@ use vmon_core::eval::{Paint, parse_hex, parse_named_paint};
 use vmon_core::recipe::{Num, Recipe, Style};
 
 use crate::app::{FG_ON_DARK, VectorMonApp};
-use crate::widgets::{COLOR_BAD, COLOR_DIM, COLOR_SET, COLOR_WARN, NumEdit, NumField, text_field};
+use crate::widgets::{COLOR_BAD, COLOR_DIM, COLOR_SET, NumEdit, NumField, text_field};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum StyleTarget {
@@ -263,10 +263,3 @@ pub fn palette_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     });
 }
 
-/// 色の注意（見えにくい固定色など）。実寸プレビューの下に出す。
-pub fn color_notes_ui(app: &VectorMonApp, ui: &mut egui::Ui) {
-    let notes = vmon_core::color::color_notes(&app.recipe, &app.ev);
-    for n in notes {
-        ui.label(RichText::new(format!("色: {n}")).color(COLOR_WARN).small());
-    }
-}

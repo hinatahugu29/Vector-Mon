@@ -380,10 +380,8 @@ pub fn right_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Contex
 
     section(ui, "実寸プレビュー");
     preview(app, ui, ctx);
-    pixel_check(app, ui);
-    looks_check(app, ui);
-    ranges_check(app, ui);
-    crate::style_ui::color_notes_ui(app, ui);
+
+    checks(app, ui);
 
     section(ui, "書き出し");
     ui.horizontal(|ui| {
@@ -519,132 +517,136 @@ fn preview(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
 }
 
 /// 画素の揃い: 水平・垂直の辺が、指定の大きさで画素の境目に乗っているか（にじまないか）。
-fn ranges_check(app: &mut VectorMonApp, ui: &mut egui::Ui) {
-    let rep = app.ranges().clone();
+/// 点検 1 つ分の見出し（たためる）。問題がなければ ✔ と一緒にたたんで出す。
+fn check_block(ui: &mut egui::Ui, id: &str, title: &str, problems: usize, status: &str, hover: &str, body: impl FnOnce(&mut egui::Ui)) {
+    let (mark, col) = if problems == 0 { ("✔", COLOR_OK) } else { ("●", COLOR_WARN) };
+    let head = RichText::new(format!("{title}　{mark} {status}")).color(col);
+    let r = egui::CollapsingHeader::new(head).id_salt(id).default_open(problems > 0).show(ui, body);
+    r.header_response.on_hover_text(hover);
+}
+
+/// 「点検」の欄: 画素の揃い・見た目・範囲の両端・色。見出しに、問題のある点検の数を出す。
+fn checks(app: &mut VectorMonApp, ui: &mut egui::Ui) {
+    let natural = app.ev.width.max(app.ev.height).round().max(1.0) as u32;
+    let size = if app.pixel_size == 0 { natural } else { app.pixel_size };
+    let px = vmon_core::pixel::check_pixels(&app.recipe, &app.ev, size);
+    let looks = app.looks().clone();
+    let ranges = app.ranges().clone();
+    let colors = vmon_core::color::color_notes(&app.recipe, &app.ev);
+    let bad = [px.issues.len() + px.notes.len(), looks.issues.len(), ranges.issues.len(), colors.len()].iter().filter(|n| **n > 0).count();
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("点検").strong().size(15.0));
+        if bad == 0 {
+            ui.colored_label(COLOR_OK, "✔ 気になるところなし");
+        } else {
+            ui.colored_label(COLOR_WARN, format!("{bad} 種類の点検に注意があります"));
+        }
+    });
+    ui.separator();
+    pixel_check(app, ui, px, natural, size);
+    looks_check(app, ui, looks);
+    ranges_check(app, ui, ranges);
+    if !colors.is_empty() {
+        check_block(ui, "chk_color", "色", colors.len(), &format!("注意 {}", colors.len()), "固定色の、明るい背景・暗い背景でのコントラスト（3:1 未満）を調べます", |ui| {
+            for n in &colors {
+                ui.label(RichText::new(n).color(COLOR_WARN).small());
+            }
+        });
+    }
+}
+
+/// 点検の行: 乗せると図形を強調し、押すと選ぶ。
+fn issue_row(app: &mut VectorMonApp, ui: &mut egui::Ui, text: String, col: egui::Color32, ents: &[usize]) {
+    let r = ui.add(egui::Label::new(RichText::new(text).color(col).small()).sense(egui::Sense::click()));
+    if ents.is_empty() {
+        return;
+    }
+    if r.hovered() {
+        for &e in ents {
+            app.highlight.push((e, None));
+        }
+    }
+    if r.on_hover_text("クリックで選択").clicked() {
+        app.set_selection(ents, Some(ents[0]));
+    }
+}
+
+fn ranges_check(app: &mut VectorMonApp, ui: &mut egui::Ui, rep: vmon_core::ranges::RangeReport) {
     if rep.checked == 0 {
         return;
     }
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("範囲の両端").strong());
-        if rep.issues.is_empty() {
-            ui.colored_label(COLOR_OK, "✔ 両端でも崩れない");
-        } else {
-            ui.colored_label(COLOR_WARN, format!("崩れる端 {}", rep.issues.len()));
-        }
-    })
-    .response
-    .on_hover_text(format!(
+    let hover = format!(
         "数値のパラメータを 1 つずつ min・max にして作り直し、今の値では出ていないエラー・消える図形・満たさなくなる拘束・見た目の問題を探します（{} 通り）。ほかのパラメータは今の値のままで、同時に端へ寄せた組み合わせは調べません",
         rep.checked
-    ));
-    let mut last: Option<(String, vmon_core::ranges::End)> = None;
-    for issue in &rep.issues {
-        if last.as_ref() != Some(&(issue.param.clone(), issue.end)) {
-            last = Some((issue.param.clone(), issue.end));
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("{} = {}（{}）", issue.param, vmon_core::recipe::fmt_num(issue.value), issue.end.label()))
-                        .color(COLOR_WARN)
-                        .small()
-                        .strong(),
-                );
-                if ui.small_button("その値にしてみる").on_hover_text("パラメータをこの値にします。Ctrl+Z で戻せます").clicked() {
-                    app.try_param_value(&issue.param, issue.value);
-                }
-            });
-        }
-        let r = ui.add(egui::Label::new(RichText::new(format!("  {}", issue.message)).color(COLOR_WARN).small()).sense(egui::Sense::click()));
-        if let Some(e) = issue.entity {
-            if r.hovered() {
-                app.highlight.push((e, None));
+    );
+    let status = if rep.issues.is_empty() { "両端でも崩れない".to_string() } else { format!("崩れる端 {}", rep.issues.len()) };
+    check_block(ui, "chk_ranges", "範囲の両端", rep.issues.len(), &status, &hover, |ui| {
+        let mut last: Option<(String, vmon_core::ranges::End)> = None;
+        for issue in &rep.issues {
+            if last.as_ref() != Some(&(issue.param.clone(), issue.end)) {
+                last = Some((issue.param.clone(), issue.end));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} = {}（{}）", issue.param, vmon_core::recipe::fmt_num(issue.value), issue.end.label()))
+                            .color(COLOR_WARN)
+                            .small()
+                            .strong(),
+                    );
+                    if ui.small_button("その値にしてみる").on_hover_text("パラメータをこの値にします。Ctrl+Z で戻せます").clicked() {
+                        app.try_param_value(&issue.param, issue.value);
+                    }
+                });
             }
-            if r.on_hover_text("クリックで選択").clicked() {
-                app.set_selection(&[e], Some(e));
-            }
+            issue_row(app, ui, format!("  {}", issue.message), COLOR_WARN, issue.entity.as_slice());
         }
-    }
+    });
 }
 
-fn looks_check(app: &mut VectorMonApp, ui: &mut egui::Ui) {
-    let rep = app.looks().clone();
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("見た目の点検").strong());
-        if rep.issues.is_empty() {
-            ui.colored_label(COLOR_OK, "✔ 崩れて見える形なし");
-        } else {
-            ui.colored_label(COLOR_WARN, format!("気になる形 {}", rep.issues.len()));
-        }
-    })
-    .response
-    .on_hover_text("線幅の分の太さまで含めて、団子（線だけの小さい円）・キャンバスからのはみ出し・線のくっつき・浮いた端・少しだけ越えた端を探します。「1 px」はキャンバスの長辺を 24 としたときの 1 です。補助線と切り抜きの型は調べません");
-    for issue in &rep.issues {
-        let r = ui.add(
-            egui::Label::new(RichText::new(format!("[{}] {}", issue.kind.label(), issue.message)).color(COLOR_WARN).small())
-                .sense(egui::Sense::click()),
-        );
-        if r.hovered() {
-            app.highlight.push((issue.entity, None));
-            if let Some(o) = issue.other {
-                app.highlight.push((o, None));
-            }
-        }
-        if r.on_hover_text("クリックで選択").clicked() {
+fn looks_check(app: &mut VectorMonApp, ui: &mut egui::Ui, rep: vmon_core::looks::LookReport) {
+    let status = if rep.issues.is_empty() { "崩れて見える形なし".to_string() } else { format!("気になる形 {}", rep.issues.len()) };
+    let hover = "線幅の分の太さまで含めて、団子（線だけの小さい円）・キャンバスからのはみ出し・線のくっつき・浮いた端・少しだけ越えた端を探します。「1 px」はキャンバスの長辺を 24 としたときの 1 です。補助線と切り抜きの型は調べません";
+    check_block(ui, "chk_looks", "見た目の点検", rep.issues.len(), &status, hover, |ui| {
+        for issue in &rep.issues {
             let mut v = vec![issue.entity];
             v.extend(issue.other);
-            app.set_selection(&v, Some(issue.entity));
+            issue_row(app, ui, format!("[{}] {}", issue.kind.label(), issue.message), COLOR_WARN, &v);
         }
-    }
+    });
 }
 
-fn pixel_check(app: &mut VectorMonApp, ui: &mut egui::Ui) {
-    let natural = app.ev.width.max(app.ev.height).round().max(1.0) as u32;
-    let size = if app.pixel_size == 0 { natural } else { app.pixel_size };
-    let rep = vmon_core::pixel::check_pixels(&app.recipe, &app.ev, size);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("画素の揃い").strong());
-        egui::ComboBox::from_id_salt("pixel_size")
-            .selected_text(if app.pixel_size == 0 { format!("{natural} px（キャンバスと同じ）") } else { format!("{size} px") })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut app.pixel_size, 0, format!("{natural} px（キャンバスと同じ）"));
-                for s in [16, 20, 24, 32, 48] {
-                    ui.selectable_value(&mut app.pixel_size, s, format!("{s} px"));
-                }
-            });
-        if rep.issues.is_empty() && rep.notes.is_empty() {
-            ui.colored_label(COLOR_OK, "✔ にじむ辺なし");
-        } else {
-            ui.colored_label(COLOR_WARN, format!("にじむ図形 {}", rep.issues.len()));
-        }
-    })
-    .response
-    .on_hover_text("水平・垂直の辺（線なら中心 ± 線幅/2、塗りなら縁）が、その大きさで整数の画素位置に来るかを調べます。斜めの線は対象外です。曲線は、接線が水平・垂直になる端（円の上下左右など）を目安として下に分けて出します");
-    for n in &rep.notes {
-        ui.label(RichText::new(n).color(COLOR_WARN).small());
-    }
-    for issue in &rep.issues {
-        let r = ui.add(
-            egui::Label::new(RichText::new(format!("{}: {}", issue.id, issue.message)).color(COLOR_WARN).small())
-                .sense(egui::Sense::click()),
-        );
-        if r.hovered() {
-            app.highlight.push((issue.entity, None));
-        }
-        if r.on_hover_text("クリックで選択").clicked() {
-            app.selected = Some(issue.entity);
-        }
-    }
+fn pixel_check(app: &mut VectorMonApp, ui: &mut egui::Ui, rep: vmon_core::pixel::PixelReport, natural: u32, size: u32) {
+    let n = rep.issues.len() + rep.notes.len();
+    let mut status = if n == 0 { format!("{size} px でにじむ辺なし") } else { format!("{size} px でにじむ図形 {}", rep.issues.len()) };
     if !rep.curve_issues.is_empty() {
-        ui.label(RichText::new(format!("曲線の端（目安） {}", rep.curve_issues.len())).color(COLOR_DIM).small())
-            .on_hover_text("円の上下左右のように、曲線の接線が水平・垂直になるところ。ここが画素の境目からずれると、その近くが少しぼやけます。辺ほどはっきりにじまないので、気になるときだけ直します");
-        for issue in &rep.curve_issues {
-            let r = ui.add(egui::Label::new(RichText::new(format!("{}: {}", issue.id, issue.message)).color(COLOR_DIM).small()).sense(egui::Sense::click()));
-            if r.hovered() {
-                app.highlight.push((issue.entity, None));
-            }
-            if r.on_hover_text("クリックで選択").clicked() {
-                app.selected = Some(issue.entity);
+        status.push_str(&format!("（曲線の端 {}）", rep.curve_issues.len()));
+    }
+    let hover = "水平・垂直の辺（線なら中心 ± 線幅/2、塗りなら縁）が、その大きさで整数の画素位置に来るかを調べます。斜めの線は対象外です。曲線は、接線が水平・垂直になる端（円の上下左右など）を目安として下に分けて出します";
+    check_block(ui, "chk_pixel", "画素の揃い", n, &status, hover, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("大きさ").small());
+            egui::ComboBox::from_id_salt("pixel_size")
+                .selected_text(if app.pixel_size == 0 { format!("{natural} px（キャンバスと同じ）") } else { format!("{size} px") })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut app.pixel_size, 0, format!("{natural} px（キャンバスと同じ）"));
+                    for s in [16, 20, 24, 32, 48] {
+                        ui.selectable_value(&mut app.pixel_size, s, format!("{s} px"));
+                    }
+                });
+        });
+        for n in &rep.notes {
+            ui.label(RichText::new(n).color(COLOR_WARN).small());
+        }
+        for issue in &rep.issues {
+            issue_row(app, ui, format!("{}: {}", issue.id, issue.message), COLOR_WARN, &[issue.entity]);
+        }
+        if !rep.curve_issues.is_empty() {
+            ui.label(RichText::new(format!("曲線の端（目安） {}", rep.curve_issues.len())).color(COLOR_DIM).small())
+                .on_hover_text("円の上下左右のように、曲線の接線が水平・垂直になるところ。ここが画素の境目からずれると、その近くが少しぼやけます。辺ほどはっきりにじまないので、気になるときだけ直します");
+            for issue in &rep.curve_issues {
+                issue_row(app, ui, format!("{}: {}", issue.id, issue.message), COLOR_DIM, &[issue.entity]);
             }
         }
-    }
+    });
 }
 
