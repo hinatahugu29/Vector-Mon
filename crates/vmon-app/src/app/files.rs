@@ -157,6 +157,15 @@ impl VectorMonApp {
         }
     }
 
+    /// 見た目の点検（線幅込みで崩れて見える形）。編集のたびに作り直す。
+    pub fn looks(&mut self) -> &vmon_core::looks::LookReport {
+        if self.looks_cache.as_ref().map(|(r, _)| *r) != Some(self.rev) {
+            let rep = vmon_core::looks::check_looks(&self.recipe, &self.ev);
+            self.looks_cache = Some((self.rev, rep));
+        }
+        &self.looks_cache.as_ref().unwrap().1
+    }
+
     /// 合成後の輪郭（線を輪郭にし、切り抜きと合わせて 1 つにした形）。編集のたびに作り直す。
     pub fn outline(&mut self) -> &vmon_core::outline::Outline {
         if self.outline_cache.as_ref().map(|(r, _)| *r) != Some(self.rev) {

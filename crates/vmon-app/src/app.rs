@@ -114,6 +114,8 @@ pub struct VectorMonApp {
     pub new_kind: String,
     /// 合成後の輪郭のキャッシュ（rev が変わったら作り直す）。
     outline_cache: Option<(u64, vmon_core::outline::Outline)>,
+    /// 見た目の点検のキャッシュ（rev が変わったら作り直す）。
+    looks_cache: Option<(u64, vmon_core::looks::LookReport)>,
     pub new_mod_kind: String,
     pub new_constraint: vmon_core::recipe::Constraint,
     /// 開いているアイコンセット（なければ単体のレシピを編集）。
@@ -177,6 +179,7 @@ impl VectorMonApp {
             new_kind: "circle".into(),
             new_mod_kind: "subtract".into(),
             outline_cache: None,
+            looks_cache: None,
             new_constraint: vmon_core::recipe::Constraint {
                 kind: "horizontal".into(),
                 enabled: true,

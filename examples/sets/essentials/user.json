@@ -10,7 +10,7 @@
   },
   "style": { "stroke": "currentColor", "fill": "none", "stroke_width": "$stroke_width", "cap": "round", "join": "round" },
   "entities": [
-    { "id": "head", "type": "circle", "cx": 12, "cy": 8, "r": 4 },
+    { "id": "head", "type": "circle", "cx": 12, "cy": 7, "r": 4 },
     { "id": "shoulders", "type": "arc", "cx": 12, "cy": "$height - $padding", "r": 8, "start": 180, "end": 360 }
   ]
 }

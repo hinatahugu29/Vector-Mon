@@ -17,6 +17,7 @@ pub mod relate;
 pub mod import;
 pub mod merge;
 pub mod outline;
+pub mod looks;
 pub mod pixel;
 pub mod render;
 pub mod samples;

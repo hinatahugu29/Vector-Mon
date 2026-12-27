@@ -381,6 +381,7 @@ pub fn right_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Contex
     section(ui, "実寸プレビュー");
     preview(app, ui, ctx);
     pixel_check(app, ui);
+    looks_check(app, ui);
     crate::style_ui::color_notes_ui(app, ui);
 
     section(ui, "書き出し");
@@ -517,6 +518,37 @@ fn preview(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
 }
 
 /// 画素の揃い: 水平・垂直の辺が、指定の大きさで画素の境目に乗っているか（にじまないか）。
+fn looks_check(app: &mut VectorMonApp, ui: &mut egui::Ui) {
+    let rep = app.looks().clone();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("見た目の点検").strong());
+        if rep.issues.is_empty() {
+            ui.colored_label(COLOR_OK, "✔ 崩れて見える形なし");
+        } else {
+            ui.colored_label(COLOR_WARN, format!("気になる形 {}", rep.issues.len()));
+        }
+    })
+    .response
+    .on_hover_text("線幅の分の太さまで含めて、団子（線だけの小さい円）・キャンバスからのはみ出し・線のくっつき・浮いた端・少しだけ越えた端を探します。「1 px」はキャンバスの長辺を 24 としたときの 1 です。補助線と切り抜きの型は調べません");
+    for issue in &rep.issues {
+        let r = ui.add(
+            egui::Label::new(RichText::new(format!("[{}] {}", issue.kind.label(), issue.message)).color(COLOR_WARN).small())
+                .sense(egui::Sense::click()),
+        );
+        if r.hovered() {
+            app.highlight.push((issue.entity, None));
+            if let Some(o) = issue.other {
+                app.highlight.push((o, None));
+            }
+        }
+        if r.on_hover_text("クリックで選択").clicked() {
+            let mut v = vec![issue.entity];
+            v.extend(issue.other);
+            app.set_selection(&v, Some(issue.entity));
+        }
+    }
+}
+
 fn pixel_check(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     let natural = app.ev.width.max(app.ev.height).round().max(1.0) as u32;
     let size = if app.pixel_size == 0 { natural } else { app.pixel_size };
