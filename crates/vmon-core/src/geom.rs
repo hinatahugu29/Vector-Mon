@@ -175,6 +175,15 @@ pub fn smooth_geom(pts: &[P], closed: bool) -> Option<Geom> {
     Some(Geom::Path { start: first, segs, closed: false, base: Box::new(Geom::Polyline { pts: pts.to_vec(), closed: false }) })
 }
 
+/// 3 次ベジェ曲線を t で 2 つに分ける（de Casteljau）。前半 (a, c1, c2, m) と後半 (m, d1, d2, b) の制御点 [c1, c2, m, d1, d2]。
+pub fn split_cubic(a: P, c1: P, c2: P, b: P, t: f64) -> [P; 5] {
+    let lerp = |u: P, v: P| u.add(v.sub(u).scale(t));
+    let (p01, p12, p23) = (lerp(a, c1), lerp(c1, c2), lerp(c2, b));
+    let (p012, p123) = (lerp(p01, p12), lerp(p12, p23));
+    let m = lerp(p012, p123);
+    [p01, p012, m, p123, p23]
+}
+
 /// 3 次ベジェ曲線上の点（t = 0〜1）。
 pub fn cubic_at(a: P, c1: P, c2: P, b: P, t: f64) -> P {
     let u = 1.0 - t;

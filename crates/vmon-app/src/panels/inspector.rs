@@ -182,14 +182,48 @@ pub(super) fn inspector(app: &mut VectorMonApp, ui: &mut egui::Ui, i: usize) {
                 }
             });
         }
+        if let Some((_, s, n)) = app.node_selected().filter(|(j, _, _)| *j == i) {
+            // 選んでいる節点（キャンバスで節点か取っ手を押すと選ばれる）
+            let k: usize = e.paths.as_ref().unwrap().iter().take(s).map(|sp| sp.nodes.len()).sum::<usize>() + n;
+            let node = &e.paths.as_ref().unwrap()[s].nodes[n];
+            let smooth = node.ix.is_some() || node.ox.is_some();
+            ui.horizontal(|ui| {
+                ui.label(format!("節点 p{k}"));
+                if ui.small_button(if smooth { "角にする" } else { "なめらかにする" }).on_hover_text("取っ手を外して角に／前後の節点に合わせた取っ手を付けてなめらかに").clicked() {
+                    let ev = app.ev.clone();
+                    app.edit(None, |r| {
+                        vmon_core::edit::toggle_node_smooth(r, &ev, i, s, n);
+                    });
+                }
+                if ui.small_button("後ろに節点を足す").on_hover_text("次の節点との間の真ん中に節点を足します（曲線は形を変えずに 2 つに分けます）").clicked() {
+                    let ev = app.ev.clone();
+                    let mut added = None;
+                    app.edit(None, |r| added = vmon_core::edit::insert_path_node(r, &ev, i, s, n));
+                    match added {
+                        Some(m) => app.canvas.node_sel = Some((i, s, m)),
+                        None => app.set_status(false, "開いた線の最後の節点の後ろには足せません（「節点を追加」を使います）"),
+                    }
+                }
+                if ui.small_button("この節点を消す").on_hover_text("Delete キーでも消せます").clicked() {
+                    let mut res = Ok(());
+                    app.edit(None, |r| res = vmon_core::edit::delete_path_node(r, i, s, n));
+                    if let Err(m) = res {
+                        app.set_status(false, m);
+                    }
+                    app.canvas.node_sel = None;
+                }
+            });
+        } else {
+            ui.label(RichText::new("節点（四角）を押すと、その節点だけを角・なめらかに切り替えたり、足したり消したりできます。取っ手を Alt+ドラッグすると反対側と切り離して動かせます").color(COLOR_DIM).small());
+        }
         ui.horizontal(|ui| {
-            if ui.small_button("なめらかにする").on_hover_text("節点を通るなめらかな曲線になるよう、取っ手を付け直します（式の取っ手は残します）").clicked() {
+            if ui.small_button("全体をなめらかに").on_hover_text("節点を通るなめらかな曲線になるよう、取っ手を付け直します（式の取っ手は残します）").clicked() {
                 let ev = app.ev.clone();
                 app.edit(None, |r| {
                     vmon_core::edit::smooth_path(r, &ev, i);
                 });
             }
-            if ui.small_button("直線にする").on_hover_text("取っ手をすべて外し、節点を直線でつなぎます").clicked() {
+            if ui.small_button("全体を直線に").on_hover_text("取っ手をすべて外し、節点を直線でつなぎます").clicked() {
                 app.edit(None, |r| vmon_core::edit::straighten_path(r, i));
             }
         });

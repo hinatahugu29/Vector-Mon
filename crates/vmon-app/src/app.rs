@@ -739,7 +739,16 @@ impl VectorMonApp {
         if open {
             self.open_dialog();
         }
-        if del {
+        if del && let Some((i, s, n)) = self.node_selected() {
+            // パスの節点を選んでいるときは、その節点だけを消す
+            let mut res = Ok(());
+            self.edit(None, |r| res = vmon_core::edit::delete_path_node(r, i, s, n));
+            match res {
+                Ok(()) => self.set_status(true, "節点を消しました"),
+                Err(m) => self.set_status(false, m),
+            }
+            self.canvas.node_sel = None;
+        } else if del {
             let sel = self.selection();
             if sel.len() > 1 {
                 self.delete_entities(&sel);
@@ -776,7 +785,7 @@ impl VectorMonApp {
             let (tool, dup, nudge) = ctx.input_mut(|i| {
                 use crate::canvas::Tool;
                 let none = egui::Modifiers::NONE;
-                let tool = [(egui::Key::V, Tool::Select), (egui::Key::L, Tool::Line), (egui::Key::R, Tool::Rect), (egui::Key::C, Tool::Circle), (egui::Key::E, Tool::Ellipse), (egui::Key::G, Tool::Polygon), (egui::Key::S, Tool::Star), (egui::Key::P, Tool::Polyline), (egui::Key::A, Tool::Arc3), (egui::Key::B, Tool::Curve)]
+                let tool = [(egui::Key::V, Tool::Select), (egui::Key::L, Tool::Line), (egui::Key::R, Tool::Rect), (egui::Key::C, Tool::Circle), (egui::Key::E, Tool::Ellipse), (egui::Key::G, Tool::Polygon), (egui::Key::S, Tool::Star), (egui::Key::P, Tool::Polyline), (egui::Key::A, Tool::Arc3), (egui::Key::B, Tool::Curve), (egui::Key::N, Tool::Pen)]
                     .into_iter()
                     .find(|(k, _)| i.consume_key(none, *k))
                     .map(|(_, t)| t);
@@ -797,13 +806,19 @@ impl VectorMonApp {
             });
             if let Some(t) = tool {
                 self.canvas.tool = t;
-                self.canvas.clicks.clear();
+                self.canvas.cancel_drawing();
             }
             if matches!(self.canvas.tool, crate::canvas::Tool::Polyline | crate::canvas::Tool::Curve)
                 && !self.canvas.clicks.is_empty()
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
             {
                 crate::canvas::finish_click_tool(self);
+            }
+            if self.canvas.tool == crate::canvas::Tool::Pen
+                && !self.canvas.pen.is_empty()
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+            {
+                crate::canvas::finish_pen(self, false);
             }
             if dup {
                 self.duplicate_selected();
@@ -829,8 +844,15 @@ impl VectorMonApp {
             self.canvas.drag = None;
             self.selected = None;
             self.selected2 = None;
-            self.canvas.clicks.clear();
+            self.canvas.cancel_drawing();
         }
+    }
+
+    /// 選んでいるパスの節点（図形, 部分パス, 節点）。選んでいる図形のもので、まだあるときだけ。
+    pub fn node_selected(&self) -> Option<(usize, usize, usize)> {
+        let (i, s, n) = self.canvas.node_sel?;
+        let e = self.recipe.entities.get(i)?;
+        (self.selected == Some(i) && e.kind == "path" && e.paths.as_ref()?.get(s)?.nodes.len() > n).then_some((i, s, n))
     }
 
     /// 選んでいる図形すべて（いま選んでいる図形が先頭、残りは番号順）。
@@ -1284,7 +1306,7 @@ impl eframe::App for VectorMonApp {
                     let r = ui.selectable_label(self.canvas.tool == tool, format!("{label} ({key})"));
                     if r.clicked() {
                         self.canvas.tool = tool;
-                        self.canvas.clicks.clear();
+                        self.canvas.cancel_drawing();
                     }
                 }
                 ui.separator();

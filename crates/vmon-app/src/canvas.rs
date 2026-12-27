@@ -3,7 +3,7 @@
 use eframe::egui::{
     self, Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
-use vmon_core::edit::{DragResult, Handle, STAR_INNER, STAR_SIDES, SnapKind, SnapTarget, drag_handle, drag_params, entity_from_drag, handles, hit_test, move_entity, snap, snap_targets_except};
+use vmon_core::edit::{DragResult, Handle, HandleKind, STAR_INNER, STAR_SIDES, SnapKind, SnapTarget, drag_handle, drag_params, entity_from_drag, handles, hit_test, move_entity, snap, snap_targets_except};
 use vmon_core::snap::{SnapScene, snap_scene};
 use vmon_core::geom::Geom;
 use vmon_core::geom::{Affine, P, lock_angle, p, round_radius, square_corner};
@@ -39,6 +39,8 @@ pub enum Drag {
     Marquee { a: P, b: P, add: bool },
     /// 作図ツールで新しい図形を描いている途中（a → b）。
     Create { kind: &'static str, a: P, b: P },
+    /// ペンツールで置いた節点から、ドラッグで取っ手を引き出している途中（`idx` 番目の節点、押した位置）。
+    Pen { idx: usize, press: Pos2 },
 }
 
 /// キャンバスのツール。
@@ -60,10 +62,12 @@ pub enum Tool {
     Arc3,
     /// クリックした点を通るなめらかな曲線（パス）。確定・閉じ方は折れ線と同じ。
     Curve,
+    /// ペン: クリックで角の節点、押してドラッグで取っ手のあるなめらかな節点。最初の節点を押すと閉じる。
+    Pen,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 10] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 11] = [
         (Tool::Select, "選択", "V"),
         (Tool::Line, "直線", "L"),
         (Tool::Rect, "矩形", "R"),
@@ -74,6 +78,7 @@ impl Tool {
         (Tool::Polyline, "折れ線", "P"),
         (Tool::Arc3, "円弧 3 点", "A"),
         (Tool::Curve, "曲線", "B"),
+        (Tool::Pen, "ペン", "N"),
     ];
     /// クリックで点を置いていくツールか。
     pub fn is_click_tool(self) -> bool {
@@ -81,7 +86,7 @@ impl Tool {
     }
     fn kind(self) -> Option<&'static str> {
         match self {
-            Tool::Select | Tool::Polyline | Tool::Arc3 | Tool::Curve => None,
+            Tool::Select | Tool::Polyline | Tool::Arc3 | Tool::Curve | Tool::Pen => None,
             Tool::Line => Some("line"),
             Tool::Rect => Some("rect"),
             Tool::Circle => Some("circle"),
@@ -104,6 +109,10 @@ pub struct CanvasState {
     pub hover_world: Option<P>,
     /// 折れ線・3 点円弧のツールで置いた点。
     pub clicks: Vec<P>,
+    /// ペンツールで置いた節点（位置・入る側・出る側の取っ手）。
+    pub pen: Vec<(P, Option<P>, Option<P>)>,
+    /// 選んでいるパスの節点（図形, 部分パス, 節点）。インスペクタの節点の操作と Delete に使う。
+    pub node_sel: Option<(usize, usize, usize)>,
     texture: Option<egui::TextureHandle>,
     tex_key: Option<(u64, [i32; 4], u32, bool)>,
 }
@@ -119,6 +128,8 @@ impl Default for CanvasState {
             drag: None,
             hover_world: None,
             clicks: Vec::new(),
+            pen: Vec::new(),
+            node_sel: None,
             texture: None,
             tex_key: None,
         }
@@ -126,6 +137,12 @@ impl Default for CanvasState {
 }
 
 impl CanvasState {
+    /// 作図の途中（折れ線・3 点円弧・曲線の点、ペンの節点）を取り消す。
+    pub fn cancel_drawing(&mut self) {
+        self.clicks.clear();
+        self.pen.clear();
+    }
+
     pub fn reset_view(&mut self) {
         self.zoom = 1.0;
         self.pan = Vec2::ZERO;
@@ -385,6 +402,11 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     }
     for h in &hs {
         let c = view.to_screen(h.pos);
+        if let HandleKind::Node { s, n } = h.kind
+            && app.canvas.node_sel == Some((h.entity, s, n))
+        {
+            painter.circle_stroke(c, 8.0, Stroke::new(2.0, ACCENT));
+        }
         if h.name.starts_with("in") || h.name.starts_with("out") {
             let hot = hovered_handle.as_ref().is_some_and(|hh| hh.name == h.name);
             let fill = if h.fully_locked() { Color32::from_gray(90) } else { Color32::WHITE };
@@ -513,6 +535,36 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             painter.text(view.to_screen(w) + vec2(12.0, 12.0), egui::Align2::LEFT_TOP, hint, egui::FontId::proportional(12.0), ACCENT);
         }
     }
+    // ペンで置いた節点（と、最後の節点からカーソルまで）
+    if app.canvas.tool == Tool::Pen && !app.canvas.pen.is_empty() {
+        let mut nodes = app.canvas.pen.clone();
+        if !matches!(app.canvas.drag, Some(Drag::Pen { .. }))
+            && let Some(w) = app.canvas.hover_world
+        {
+            nodes.push((w, None, None));
+        }
+        let mut segs = Vec::new();
+        vmon_core::geom::bezier_segs(&nodes, false, &mut segs);
+        let g = Geom::Path { start: nodes[0].0, segs, closed: false, base: Box::new(Geom::Polyline { pts: vec![nodes[0].0], closed: false }) };
+        for (q, _) in g.flatten(tol) {
+            painter.add(Shape::line(q.iter().map(|q| view.to_screen(*q)).collect(), Stroke::new(1.5, ACCENT)));
+        }
+        for (q, hi, ho) in &app.canvas.pen {
+            for h in [hi, ho].into_iter().flatten() {
+                painter.line_segment([view.to_screen(*q), view.to_screen(*h)], Stroke::new(1.0, ACCENT.gamma_multiply(0.7)));
+                painter.circle_filled(view.to_screen(*h), 3.0, Color32::WHITE);
+            }
+            painter.rect_filled(Rect::from_center_size(view.to_screen(*q), Vec2::splat(7.0)), 1.0, ACCENT);
+        }
+        if let Some(w) = app.canvas.hover_world {
+            let hint = if app.canvas.pen.len() >= 2 && view.to_screen(app.canvas.pen[0].0).distance(view.to_screen(w)) <= 8.0 {
+                "押すと閉じて確定"
+            } else {
+                "クリックで角 / 押してドラッグで曲線 / ダブルクリック・Enter で確定 / 最初の節点で閉じる / Esc で取り消し"
+            };
+            painter.text(view.to_screen(w) + vec2(12.0, 12.0), egui::Align2::LEFT_TOP, hint, egui::FontId::proportional(12.0), ACCENT);
+        }
+    }
     // 範囲選択の枠
     if let Some(Drag::Marquee { a, b, .. }) = &app.canvas.drag {
         let r = Rect::from_two_pos(view.to_screen(*a), view.to_screen(*b));
@@ -558,7 +610,20 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         app.canvas.param_mode = false;
         let world = view.to_world(hp);
         let ctrl = ui.input(|i| i.modifiers.command);
-        if app.canvas.tool.is_click_tool() {
+        // 節点の選択は、節点（か取っ手）を押したときだけ残す
+        app.canvas.node_sel = None;
+        if app.canvas.tool == Tool::Pen {
+            let from = if ctrl { app.canvas.pen.last().map(|n| n.0) } else { None };
+            let q = place_point(world, snap, &draw_targets, stol, from).0;
+            let near_first = app.canvas.pen.len() >= 2 && view.to_screen(app.canvas.pen[0].0).distance(hp) <= 8.0;
+            if near_first {
+                finish_pen(app, true);
+            } else if !app.canvas.pen.last().is_some_and(|l| l.0.dist(q) < 1e-9) {
+                // （ダブルクリックの 2 回目は同じ点なので足さない）
+                app.canvas.pen.push((q, None, None));
+                app.canvas.drag = Some(Drag::Pen { idx: app.canvas.pen.len() - 1, press: hp });
+            }
+        } else if app.canvas.tool.is_click_tool() {
             let from = if ctrl { lock_origin(app.canvas.tool, &app.canvas.clicks) } else { None };
             let q = place_point(world, snap, &draw_targets, stol, from).0;
             // ダブルクリックの 2 回目は同じ点なので足さない（確定は下の double_clicked で）
@@ -583,6 +648,9 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             let a = place_point(world, snap, &draw_targets, stol, None).0;
             app.canvas.drag = Some(Drag::Create { kind, a, b: a });
         } else if let Some(h) = hovered_handle.clone() {
+            if let HandleKind::Node { s, n } | HandleKind::Ctrl { s, n, .. } = h.kind {
+                app.canvas.node_sel = Some((h.entity, s, n));
+            }
             app.canvas.drag = Some(Drag::Handle {
                 handle: h,
                 start: app.recipe.clone(),
@@ -633,6 +701,9 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
 
     if matches!(app.canvas.tool, Tool::Polyline | Tool::Curve) && response.double_clicked() && app.canvas.clicks.len() >= 2 {
         finish_click_tool(app);
+    }
+    if app.canvas.tool == Tool::Pen && response.double_clicked() && app.canvas.pen.len() >= 2 {
+        finish_pen(app, false);
     }
 
     if primary_down {
@@ -704,10 +775,15 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                                 snapped = Some(t);
                             }
                         }
+                        // Alt: なめらかな節点の取っ手を、反対側と切り離して片方だけ動かす
+                        let mut h = handle.clone();
+                        if alt && let HandleKind::Ctrl { mirror, .. } = &mut h.kind {
+                            *mirror = false;
+                        }
                         if shift {
                             by_params(&mut r, start, handle.entity, &handle.name, world, last);
                         } else {
-                            *last = drag_handle(&mut r, start_ev, handle, world, step);
+                            *last = drag_handle(&mut r, start_ev, &h, world, step);
                         }
                         Some(r)
                     }
@@ -743,6 +819,17 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                 }
                 Drag::Marquee { b, .. } => {
                     *b = world;
+                    None
+                }
+                Drag::Pen { idx, press } => {
+                    // 押した位置から離れたら取っ手を引き出す（反対側は点対称）
+                    if press.distance(pos) > 3.0
+                        && let Some(n) = app.canvas.pen.get_mut(*idx)
+                    {
+                        let q = p(snap_v(world.x, snap), snap_v(world.y, snap));
+                        n.2 = Some(q);
+                        n.1 = Some(n.0.add(n.0.sub(q)));
+                    }
                     None
                 }
                 Drag::Body { entity, start_world, start, start_ev, press, moved, last, group, .. } => {
@@ -851,6 +938,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                 }
                 (entity, last, moved)
             }
+            Drag::Pen { .. } => return,
             Drag::Create { kind, a, b } => {
                 let id = app.recipe.fresh_id(kind);
                 match entity_from_drag(kind, id.clone(), a, b) {
@@ -1007,6 +1095,31 @@ fn snap_v(v: f64, step: Option<f64>) -> f64 {
     snap(v, step)
 }
 
+/// ペンで置いた節点からパスを作る（`closed` なら閉じる）。
+pub fn finish_pen(app: &mut VectorMonApp, closed: bool) {
+    let mut nodes = std::mem::take(&mut app.canvas.pen);
+    nodes.dedup_by(|b, a| {
+        // 同じ位置に続けて置いた節点（ダブルクリックの 2 回目など）は 1 つに（取っ手は先のものを残す）
+        let same = a.0.dist(b.0) < 1e-9;
+        if same && a.2.is_none() {
+            a.2 = b.2;
+        }
+        same
+    });
+    app.canvas.drag = None;
+    if nodes.len() < 2 {
+        app.set_status(false, "ペンは節点を 2 つ以上置いてください（ダブルクリック・Enter で確定）");
+        return;
+    }
+    let id = app.recipe.fresh_id("path");
+    let e = vmon_core::edit::pen_path_entity(id.clone(), &nodes, closed);
+    app.edit(None, |r| r.entities.push(e));
+    app.selected2 = None;
+    app.selected = Some(app.recipe.entities.len() - 1);
+    app.canvas.tool = Tool::Select;
+    app.set_status(true, format!("パス「{id}」を追加しました（節点 {}{}）", nodes.len(), if closed { "・閉じた形" } else { "" }));
+}
+
 /// 折れ線・3 点円弧のツールで置いた点から図形を作る（足りなければ何もしない）。
 pub fn finish_click_tool(app: &mut VectorMonApp) {
     let pts = std::mem::take(&mut app.canvas.clicks);
@@ -1160,6 +1273,60 @@ mod tests {
                 sa = pos2(origin.x + a.x as f32 * scale, origin.y + a.y as f32 * scale);
             }
         }
+    }
+
+    #[test]
+    fn pen_tool_clicks_corners_drags_curves_and_closes() {
+        let mut app = app_with("");
+        app.canvas.tool = Tool::Pen;
+        drag(&mut app, p(4.0, 18.0), p(4.0, 18.0), false); // 角
+        drag(&mut app, p(12.0, 6.0), p(16.0, 6.0), false); // 押してドラッグ: 取っ手
+        assert_eq!(app.canvas.pen[1], (p(12.0, 6.0), Some(p(8.0, 6.0)), Some(p(16.0, 6.0))));
+        drag(&mut app, p(20.0, 18.0), p(20.0, 18.0), false);
+        assert_eq!(app.canvas.pen.len(), 3);
+        drag(&mut app, p(4.0, 18.0), p(4.0, 18.0), false); // 最初の節点を押すと閉じて確定
+        assert!(app.canvas.pen.is_empty());
+        let e = app.recipe.entities.last().expect("パスができる");
+        assert_eq!(e.kind, "path");
+        let sp = &e.paths.as_ref().unwrap()[0];
+        assert!(sp.closed && sp.nodes.len() == 3);
+        assert!(sp.nodes[0].ox.is_none() && sp.nodes[1].ox.is_some());
+        assert_eq!(app.canvas.tool, Tool::Select);
+        // 開いたまま確定（finish_pen）
+        let mut app = app_with("");
+        app.canvas.tool = Tool::Pen;
+        drag(&mut app, p(4.0, 4.0), p(4.0, 4.0), false);
+        drag(&mut app, p(10.0, 4.0), p(10.0, 4.0), false);
+        finish_pen(&mut app, false);
+        let sp = &app.recipe.entities[0].paths.as_ref().unwrap()[0];
+        assert!(!sp.closed && sp.nodes.len() == 2);
+    }
+
+    #[test]
+    fn selecting_a_node_and_alt_breaking_a_smooth_handle() {
+        let mut app = app_with(
+            r#"{ "id": "w", "type": "path", "paths": [ { "nodes": [
+                 { "x": 2, "y": 12 },
+                 { "x": 12, "y": 4, "ix": 8, "iy": 4, "ox": 16, "oy": 4 },
+                 { "x": 22, "y": 12 } ] } ] }"#,
+        );
+        app.selected = Some(0);
+        // 節点を押すと選ばれる（動かさなければ形は変わらない）
+        drag(&mut app, p(12.0, 4.0), p(12.0, 4.0), false);
+        assert_eq!(app.canvas.node_sel, Some((0, 0, 1)));
+        assert_eq!(app.node_selected(), Some((0, 0, 1)));
+        // 何もないところを押すと外れる
+        drag(&mut app, p(12.0, 20.0), p(12.0, 20.0), false);
+        assert_eq!(app.canvas.node_sel, None);
+        // 取っ手: ふつうは反対側も回る、Alt なら片方だけ
+        app.selected = Some(0);
+        drag(&mut app, p(16.0, 4.0), p(16.0, 8.0), false);
+        let n = &app.recipe.entities[0].paths.as_ref().unwrap()[0].nodes[1];
+        assert_eq!((lit(&n.ix), lit(&n.iy)), (9.1716, 1.1716), "一直線のまま反対へ（長さ 4 のまま）");
+        assert_eq!(app.canvas.node_sel, Some((0, 0, 1)), "取っ手を押しても、その節点が選ばれる");
+        drag_with(&mut app, p(9.1716, 1.1716), p(6.0, 2.0), egui::Modifiers { alt: true, ..Default::default() });
+        let n = &app.recipe.entities[0].paths.as_ref().unwrap()[0].nodes[1];
+        assert_eq!((lit(&n.ix), lit(&n.iy), lit(&n.ox), lit(&n.oy)), (6.0, 2.0, 16.0, 8.0), "Alt なら反対側はそのまま");
     }
 
     #[test]
@@ -1412,11 +1579,11 @@ mod tests {
         drag(&mut app, p(14.6667, 4.0), p(16.0, 2.0), false);
         let n1 = &app.recipe.entities[i].paths.as_ref().unwrap()[0].nodes[1];
         assert_eq!((lit(&n1.ox), lit(&n1.oy)), (16.0, 2.0));
-        assert_eq!(lit(&n1.ix), 9.3333, "入る側は動かない");
+        assert_eq!((lit(&n1.ix), lit(&n1.iy)), (9.6148, 5.1926), "なめらかな節点なので、入る側も一直線のまま回る");
         // 節点をドラッグすると取っ手も一緒に動く
         drag(&mut app, p(12.0, 4.0), p(12.0, 6.0), false);
         let n1 = &app.recipe.entities[i].paths.as_ref().unwrap()[0].nodes[1];
-        assert_eq!((lit(&Some(n1.y.clone())), lit(&n1.iy), lit(&n1.oy)), (6.0, 6.0, 4.0));
+        assert_eq!((lit(&Some(n1.y.clone())), lit(&n1.iy), lit(&n1.oy)), (6.0, 7.1926, 4.0));
     }
 
     #[test]

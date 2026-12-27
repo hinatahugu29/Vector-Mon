@@ -30,6 +30,8 @@ pub enum HandleKind {
     Round { corner: usize },
     /// パスの節点（`s` 番目の部分パスの `n` 番目）。取っ手（制御点）も一緒に動かす。
     Node { s: usize, n: usize },
+    /// パスの取っ手（`out` なら出ていく側）。`mirror` なら、反対側の取っ手を一直線のまま（長さは保って）一緒に回す。
+    Ctrl { s: usize, n: usize, out: bool, mirror: bool },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -90,10 +92,20 @@ fn base_handles(recipe: &Recipe, ee: &crate::eval::EntityEval, entity: usize) ->
                 let keys: Vec<String> = ["x", "y", "ix", "iy", "ox", "oy"].iter().filter(|f| node.get(f).is_some()).map(|f| key(f)).collect();
                 let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
                 v.push(mk(recipe, entity, &format!("p{k}"), at("x", "y").unwrap_or_default(), HandleKind::Node { s, n }, &refs));
-                for (name, fx, fy) in [("in", "ix", "iy"), ("out", "ox", "oy")] {
+                // 両側に取っ手があって一直線（なめらかな節点）なら、片方を動かすともう片方も回す
+                let pos = at("x", "y").unwrap_or_default();
+                let mirror = match (at("ix", "iy"), at("ox", "oy")) {
+                    (Some(i), Some(o)) => {
+                        let (a, b) = (pos.sub(i), o.sub(pos));
+                        let (la, lb) = (a.dist(p(0.0, 0.0)), b.dist(p(0.0, 0.0)));
+                        la > 1e-9 && lb > 1e-9 && a.dot(b) / (la * lb) > 0.999
+                    }
+                    _ => false,
+                };
+                for (name, fx, fy, out) in [("in", "ix", "iy", false), ("out", "ox", "oy", true)] {
                     if let Some(q) = at(fx, fy) {
                         let (kx, ky) = (key(fx), key(fy));
-                        v.push(mk(recipe, entity, &format!("{name}{k}"), q, HandleKind::Point { x: kx.clone(), y: ky.clone() }, &[&kx, &ky]));
+                        v.push(mk(recipe, entity, &format!("{name}{k}"), q, HandleKind::Ctrl { s, n, out, mirror }, &[&kx, &ky]));
                     }
                 }
                 k += 1;
@@ -324,6 +336,26 @@ pub fn drag_handle(
             write(recipe, h.entity, x, snap(to.x, step), &mut res);
             write(recipe, h.entity, y, snap(to.y, step), &mut res);
         }
+        HandleKind::Ctrl { s, n, out, mirror } => {
+            let key = |f: &str| format!("paths.{s}.{n}.{f}");
+            let (mx, my, ox, oy) = if *out { ("ox", "oy", "ix", "iy") } else { ("ix", "iy", "ox", "oy") };
+            let to = p(snap(to.x, step), snap(to.y, step));
+            write(recipe, h.entity, &key(mx), to.x, &mut res);
+            write(recipe, h.entity, &key(my), to.y, &mut res);
+            if *mirror
+                && let (Some(nx), Some(ny), Some(qx), Some(qy)) = (ee.value(&key("x")), ee.value(&key("y")), ee.value(&key(ox)), ee.value(&key(oy)))
+            {
+                let node = p(nx, ny);
+                let len = p(qx, qy).dist(node);
+                let d = to.sub(node);
+                let l = d.dist(p(0.0, 0.0));
+                if l > 1e-9 {
+                    let q = node.sub(d.scale(len / l));
+                    write(recipe, h.entity, &key(ox), q.x, &mut res);
+                    write(recipe, h.entity, &key(oy), q.y, &mut res);
+                }
+            }
+        }
         HandleKind::Node { s, n } => {
             let key = |f: &str| format!("paths.{s}.{n}.{f}");
             let old = p(ee.value(&key("x")).unwrap_or(0.0), ee.value(&key("y")).unwrap_or(0.0));
@@ -462,23 +494,117 @@ pub fn position_keys(recipe: &Recipe, entity: usize) -> Vec<(String, bool)> {
     }
 }
 
+/// 節点（位置・入る側・出る側の取っ手）からパスの節点を作る（値は数値）。
+fn lit_node(q: P, hi: Option<P>, ho: Option<P>) -> crate::recipe::Node {
+    crate::recipe::Node {
+        x: Num::lit(q.x),
+        y: Num::lit(q.y),
+        ix: hi.map(|h| Num::lit(h.x)),
+        iy: hi.map(|h| Num::lit(h.y)),
+        ox: ho.map(|h| Num::lit(h.x)),
+        oy: ho.map(|h| Num::lit(h.y)),
+    }
+}
+
+/// 節点を並べたパス（ペンツール用）。
+pub fn pen_path_entity(id: String, nodes: &[(P, Option<P>, Option<P>)], closed: bool) -> crate::recipe::Entity {
+    let mut e = crate::recipe::Entity::new_default("path", id);
+    e.paths = Some(vec![crate::recipe::SubPath { closed, nodes: nodes.iter().map(|(q, i, o)| lit_node(*q, *i, *o)).collect() }]);
+    e
+}
+
 /// 点を順に通るなめらかな曲線のパス（曲線ツール用）。
 pub fn smooth_path_entity(id: String, pts: &[P], closed: bool) -> crate::recipe::Entity {
-    let mut e = crate::recipe::Entity::new_default("path", id);
-    let nodes = pts
-        .iter()
-        .zip(crate::geom::smooth_handles(pts, closed))
-        .map(|(q, (hi, ho))| crate::recipe::Node {
-            x: Num::lit(q.x),
-            y: Num::lit(q.y),
-            ix: hi.map(|h| Num::lit(h.x)),
-            iy: hi.map(|h| Num::lit(h.y)),
-            ox: ho.map(|h| Num::lit(h.x)),
-            oy: ho.map(|h| Num::lit(h.y)),
+    let nodes: Vec<(P, Option<P>, Option<P>)> = pts.iter().zip(crate::geom::smooth_handles(pts, closed)).map(|(q, (i, o))| (*q, i, o)).collect();
+    pen_path_entity(id, &nodes, closed)
+}
+
+/// パスの評価済みの節点（位置・入る側・出る側）。部分パス `s` のぶん。
+fn path_nodes(ev: &Evaluation, entity: usize, s: usize, count: usize) -> Vec<(P, Option<P>, Option<P>)> {
+    let Some(Ok(ee)) = ev.entities.get(entity) else { return Vec::new() };
+    let v = |n: usize, f: &str| ee.value(&format!("paths.{s}.{n}.{f}"));
+    (0..count)
+        .map(|n| {
+            let pair = |fx: &str, fy: &str| Some(p(v(n, fx)?, v(n, fy)?));
+            (pair("x", "y").unwrap_or_default(), pair("ix", "iy"), pair("ox", "oy"))
         })
-        .collect();
-    e.paths = Some(vec![crate::recipe::SubPath { closed, nodes }]);
-    e
+        .collect()
+}
+
+/// パスの節点を消す（部分パスに 2 つは残す）。
+pub fn delete_path_node(recipe: &mut Recipe, entity: usize, s: usize, n: usize) -> Result<(), String> {
+    let sp = recipe.entities.get_mut(entity).and_then(|e| e.paths.as_mut()).and_then(|p| p.get_mut(s)).ok_or("その節点はありません")?;
+    if n >= sp.nodes.len() {
+        return Err("その節点はありません".into());
+    }
+    if sp.nodes.len() <= 2 {
+        return Err("節点は 2 つより少なくできません（図形ごと消すときは、節点を選ばずに Delete）".into());
+    }
+    sp.nodes.remove(n);
+    Ok(())
+}
+
+/// 節点を角（取っ手なし）となめらか（前後の節点に合わせた取っ手）で切り替える。なめらかにしたら true。
+pub fn toggle_node_smooth(recipe: &mut Recipe, ev: &Evaluation, entity: usize, s: usize, n: usize) -> Option<bool> {
+    let sp = recipe.entities.get(entity)?.paths.as_ref()?.get(s)?;
+    let (count, closed) = (sp.nodes.len(), sp.closed);
+    let node = sp.nodes.get(n)?;
+    let has = node.ix.is_some() || node.ox.is_some();
+    let nodes = path_nodes(ev, entity, s, count);
+    let node = &mut recipe.entities[entity].paths.as_mut()?[s].nodes[n];
+    if has {
+        // 角にする
+        (node.ix, node.iy, node.ox, node.oy) = (None, None, None, None);
+        return Some(false);
+    }
+    let pts: Vec<P> = nodes.iter().map(|q| q.0).collect();
+    let (mut hi, mut ho) = crate::geom::smooth_handles(&pts, closed)[n];
+    // 開いた線の端は、となりの節点への向きに 1/3 の長さの取っ手を 1 本だけ
+    if hi.is_none() && ho.is_none() && count >= 2 {
+        let q = pts[n];
+        if n == 0 {
+            ho = Some(q.add(pts[1].sub(q).scale(1.0 / 3.0)));
+        } else {
+            hi = Some(q.add(pts[n - 1].sub(q).scale(1.0 / 3.0)));
+        }
+    }
+    // 位置は元の書き方（式なら式）のまま、取っ手だけを書く
+    (node.ix, node.iy) = (hi.map(|h| Num::lit(h.x)), hi.map(|h| Num::lit(h.y)));
+    (node.ox, node.oy) = (ho.map(|h| Num::lit(h.x)), ho.map(|h| Num::lit(h.y)));
+    Some(true)
+}
+
+/// 節点 `n` と次の節点の間の真ん中に節点を足す（曲線なら形を変えずに 2 つに分ける）。足した節点の番号。
+pub fn insert_path_node(recipe: &mut Recipe, ev: &Evaluation, entity: usize, s: usize, n: usize) -> Option<usize> {
+    let sp = recipe.entities.get(entity)?.paths.as_ref()?.get(s)?;
+    let (count, closed) = (sp.nodes.len(), sp.closed);
+    if n >= count || (!closed && n + 1 >= count) {
+        return None;
+    }
+    let nodes = path_nodes(ev, entity, s, count);
+    let m = (n + 1) % count;
+    let (a, b) = (nodes[n], nodes[m]);
+    let sp = &mut recipe.entities[entity].paths.as_mut()?[s];
+    let new = if a.2.is_some() || b.1.is_some() {
+        let [c1, c2, mid, d1, d2] = crate::geom::split_cubic(a.0, a.2.unwrap_or(a.0), b.1.unwrap_or(b.0), b.0, 0.5);
+        // 前後の節点の取っ手を、分けた曲線のものに書き換える（式の取っ手はそのまま）
+        let set = |slot: &mut Option<Num>, v: f64| {
+            if !slot.as_ref().is_some_and(Num::is_expr) {
+                *slot = Some(Num::lit(v));
+            }
+        };
+        let na = &mut sp.nodes[n];
+        set(&mut na.ox, c1.x);
+        set(&mut na.oy, c1.y);
+        let nb = &mut sp.nodes[m];
+        set(&mut nb.ix, d2.x);
+        set(&mut nb.iy, d2.y);
+        lit_node(mid, Some(c2), Some(d1))
+    } else {
+        lit_node(a.0.add(b.0).scale(0.5), None, None)
+    };
+    sp.nodes.insert(n + 1, new);
+    Some(n + 1)
 }
 
 /// パスの取っ手を、節点を通るなめらかな曲線になるように付け直す（式の取っ手は残す）。直した節点の数を返す。

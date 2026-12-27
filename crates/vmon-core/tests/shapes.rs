@@ -672,3 +672,49 @@ fn lit(n: &Option<Num>) -> f64 {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn editing_path_nodes_and_mirrored_handles() {
+    use vmon_core::edit::{delete_path_node, drag_handle, handles, insert_path_node, pen_path_entity, toggle_node_smooth};
+    // 0 と 2 は角、1 はなめらか（取っ手が一直線）
+    let nodes = [(p(2.0, 12.0), None, None), (p(12.0, 4.0), Some(p(8.0, 4.0)), Some(p(14.0, 4.0))), (p(22.0, 12.0), None, None)];
+    let mut r = recipe("");
+    r.entities.push(pen_path_entity("pen".into(), &nodes, false));
+    let ev = evaluate(&r);
+    // なめらかな節点の取っ手を動かすと、反対側も一直線のまま回る（長さは 4 のまま）
+    let out1 = handles(&r, &ev, 0).into_iter().find(|h| h.name == "out1").unwrap();
+    drag_handle(&mut r, &ev, &out1, p(12.0, 8.0), None);
+    let n1 = &r.entities[0].paths.as_ref().unwrap()[0].nodes[1];
+    assert_eq!((lit(&n1.ix), lit(&n1.iy)), (12.0, 0.0), "反対側は上へ 4");
+    // 曲線の区間に節点を足しても形は変わらない
+    let ev = evaluate(&r);
+    let before = geom(&r, 0).flatten(0.001);
+    let mid = |g: &Geom| g.outline_distance(p(7.0, 8.0));
+    let d0 = mid(&geom(&r, 0));
+    assert_eq!(insert_path_node(&mut r, &ev, 0, 0, 0), Some(1));
+    assert_eq!(r.entities[0].paths.as_ref().unwrap()[0].nodes.len(), 4);
+    assert!((mid(&geom(&r, 0)) - d0).abs() < 1e-3, "形が同じ");
+    assert!(!before.is_empty());
+    // 直線の区間（最後の区間は直線ではないので、角の間を足す例として 2 点の直線を使う）
+    let mut s = recipe("");
+    s.entities.push(pen_path_entity("l".into(), &[(p(0.0, 0.0), None, None), (p(10.0, 0.0), None, None)], false));
+    let ev2 = evaluate(&s);
+    assert_eq!(insert_path_node(&mut s, &ev2, 0, 0, 0), Some(1));
+    let n = &s.entities[0].paths.as_ref().unwrap()[0].nodes[1];
+    assert_eq!((lit(&Some(n.x.clone())), n.ix.clone()), (5.0, None));
+    let ev3 = evaluate(&s);
+    assert_eq!(insert_path_node(&mut s, &ev3, 0, 0, 2), None, "開いた線の最後の後ろには足せない");
+    // 角 ↔ なめらか（節点 0 は曲線を分けたので取っ手を持っている → まず角に）
+    let ev = evaluate(&r);
+    assert_eq!(toggle_node_smooth(&mut r, &ev, 0, 0, 0), Some(false));
+    assert!(r.entities[0].paths.as_ref().unwrap()[0].nodes[0].ox.is_none());
+    let ev = evaluate(&r);
+    assert_eq!(toggle_node_smooth(&mut r, &ev, 0, 0, 0), Some(true));
+    let n0 = &r.entities[0].paths.as_ref().unwrap()[0].nodes[0];
+    assert!(n0.ix.is_none() && n0.ox.is_some(), "開いた線の端は出る側だけ");
+    // 消す（2 つより少なくはしない）
+    assert!(delete_path_node(&mut r, 0, 0, 1).is_ok());
+    assert!(delete_path_node(&mut r, 0, 0, 0).is_ok());
+    assert!(delete_path_node(&mut r, 0, 0, 0).is_err());
+    assert!(errors(&r).is_empty(), "{:?}", errors(&r));
+}
