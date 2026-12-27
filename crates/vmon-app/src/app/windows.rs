@@ -178,8 +178,10 @@ impl VectorMonApp {
                 ui.add(egui::DragValue::new(&mut w.y).speed(0.1));
                 ui.end_row();
             });
+            ui.checkbox(&mut w.kerning, "字詰め（フォントの kern 表）")
+                .on_hover_text("フォントの kern 表にある字の組（AV・To など）の間を詰めます。kern 表のないフォント（GPOS だけのもの）では詰めません");
             ui.label(
-                egui::RichText::new("文字の形を節点と曲線のパスにします（文字としては残りません）。字詰め・合字は使いません。フォントを輪郭にして配ってよいかは、フォントごとの使用条件を確かめてください。")
+                egui::RichText::new("文字の形を節点と曲線のパスにします（文字としては残りません）。字詰めは kern 表だけで、GPOS の字詰めと合字は使いません。フォントを輪郭にして配ってよいかは、フォントごとの使用条件を確かめてください。")
                     .color(COLOR_DIM)
                     .small(),
             );
@@ -189,7 +191,7 @@ impl VectorMonApp {
         });
         if add {
             match self.settings.text_font.clone().map(std::fs::read) {
-                Some(Ok(data)) => self.add_text_path(&data, &w.text, w.size, w.x, w.y),
+                Some(Ok(data)) => self.add_text_path(&data, &w.text, w.size, w.x, w.y, w.kerning),
                 Some(Err(e)) => self.set_status(false, format!("フォントを読めません: {e}")),
                 None => {}
             }
@@ -200,14 +202,17 @@ impl VectorMonApp {
     }
 
     /// 文字をパスにして足し、選ぶ。
-    pub fn add_text_path(&mut self, font: &[u8], text: &str, size: f64, x: f64, y: f64) {
+    pub fn add_text_path(&mut self, font: &[u8], text: &str, size: f64, x: f64, y: f64, kerning: bool) {
         let id = self.recipe.fresh_id("text");
-        match vmon_core::text::text_to_path(font, text, x, y, size, id.clone()) {
+        match vmon_core::text::text_to_path(font, text, x, y, size, kerning, id.clone()) {
             Ok(t) => {
                 let n = t.entity.paths.as_ref().map_or(0, Vec::len);
                 self.edit(None, |r| r.entities.push(t.entity));
                 self.set_selection(&[self.recipe.entities.len() - 1], None);
-                let mut msg = format!("文字をパス「{id}」にしました（部分 {n}）");
+                let mut msg = format!("文字をパス「{id}」にしました（部分 {n}{}）", if t.kerned > 0 { format!("・字詰め {} 組", t.kerned) } else { String::new() });
+                if kerning && !t.has_kern {
+                    msg.push_str("。このフォントには kern 表がないので、字詰めはしていません");
+                }
                 if !t.missing.is_empty() {
                     msg.push_str(&format!("。このフォントにない文字は飛ばしました: {}", t.missing.iter().collect::<String>()));
                 }

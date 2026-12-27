@@ -223,7 +223,7 @@ impl VectorMonApp {
                 ui.separator();
                 if ui.button("文字をパスにする...").on_hover_text("フォントを選んで、文字の形をパスの図形（塗り）として足します（あとから打ち直すことはできません）").clicked() {
                     ui.close();
-                    self.text_window = Some(TextWindow { text: "Aa".into(), size: (self.ev.height * 0.5).max(1.0), x: self.ev.width * 0.1, y: self.ev.height * 0.7 });
+                    self.text_window = Some(TextWindow { text: "Aa".into(), size: (self.ev.height * 0.5).max(1.0), x: self.ev.width * 0.1, y: self.ev.height * 0.7, kerning: true });
                 }
                 ui.separator();
                 if ui.button("拘束を解く").clicked() {

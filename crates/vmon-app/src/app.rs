@@ -72,6 +72,8 @@ pub struct TextWindow {
     pub size: f64,
     pub x: f64,
     pub y: f64,
+    /// フォントの kern 表で字の組を詰める。
+    pub kerning: bool,
 }
 
 pub struct VectorMonApp {

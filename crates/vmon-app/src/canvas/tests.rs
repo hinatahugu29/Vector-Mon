@@ -151,14 +151,14 @@ fn text_becomes_a_selected_path() {
         return;
     };
     let mut app = app_with("");
-    app.add_text_path(&font, "Hi", 12.0, 2.0, 18.0);
+    app.add_text_path(&font, "Hi", 12.0, 2.0, 18.0, true);
     let e = app.recipe.entities.last().expect("文字のパス");
     assert_eq!((e.kind.as_str(), e.id.as_str()), ("path", "text1"));
     assert_eq!(app.selected, Some(app.recipe.entities.len() - 1));
     assert!(app.ev.entities.last().unwrap().is_ok());
     // フォントでないものは知らせだけ
     let n = app.recipe.entities.len();
-    app.add_text_path(b"xx", "A", 12.0, 0.0, 0.0);
+    app.add_text_path(b"xx", "A", 12.0, 0.0, 0.0, true);
     assert_eq!(app.recipe.entities.len(), n);
 }
 

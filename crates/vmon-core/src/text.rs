@@ -1,7 +1,8 @@
 //! 文字をパスにする: フォント（TrueType / OpenType、.ttc は最初のフォント）の字形の輪郭を読み、
 //! パスの図形（`type: "path"`、塗り）にする。読み取りは ttf-parser（MIT OR Apache-2.0）。
 //!
-//! 文字としては残さない（あとから打ち直せない）。字詰め（カーニング）・合字・縦書き・右から左の文字は扱わない。
+//! 文字としては残さない（あとから打ち直せない）。字詰めはフォントの kern 表（古い形式の、字の組ごとの詰め）だけを使い、
+//! GPOS の字詰め・合字・縦書き・右から左の文字は扱わない。
 //! 2 次ベジェ曲線（TrueType）は 3 次に直す。フォントの使用条件（輪郭にして配ってよいか）はフォントごとに違う。
 
 use crate::geom::{P, p};
@@ -17,6 +18,23 @@ pub struct TextPath {
     pub missing: Vec<char>,
     /// 1 行の高さ（ascender − descender + line_gap、キャンバスの単位）。
     pub line_height: f64,
+    /// フォントに kern 表があるか（ないときは字詰めをしていない）。
+    pub has_kern: bool,
+    /// kern 表で詰めた（または空けた）字の組の数。
+    pub kerned: usize,
+}
+
+/// kern 表の、横書きの字の組の詰め（フォントの単位。負なら詰める）。表がなければ None。
+fn pair_kerning(face: &ttf_parser::Face, left: ttf_parser::GlyphId, right: ttf_parser::GlyphId) -> Option<i32> {
+    let kern = face.tables().kern?;
+    let v: i32 = kern
+        .subtables
+        .into_iter()
+        .filter(|s| s.horizontal && !s.variable && !s.has_cross_stream)
+        .filter_map(|s| s.glyphs_kerning(left, right))
+        .map(i32::from)
+        .sum();
+    Some(v)
 }
 
 /// 字形の輪郭を集める（座標はフォントの単位から、キャンバスへ写して入れる）。
@@ -81,8 +99,8 @@ fn lit(v: f64) -> Num {
 }
 
 /// `text` を、左端 `x`・1 行目のベースライン `y`・大きさ `size`（1 em の高さ、キャンバスの単位）でパスにする。
-/// 改行で次の行へ進む。`font` はフォントファイルの中身。
-pub fn text_to_path(font: &[u8], text: &str, x: f64, y: f64, size: f64, id: String) -> Result<TextPath, String> {
+/// 改行で次の行へ進む。`font` はフォントファイルの中身。`kerning` なら kern 表で字の組を詰める。
+pub fn text_to_path(font: &[u8], text: &str, x: f64, y: f64, size: f64, kerning: bool, id: String) -> Result<TextPath, String> {
     let face = ttf_parser::Face::parse(font, 0).map_err(|e| format!("フォントを読めません: {e}"))?;
     if size <= 0.0 {
         return Err("大きさは 0 より大きくしてください".into());
@@ -93,10 +111,15 @@ pub fn text_to_path(font: &[u8], text: &str, x: f64, y: f64, size: f64, id: Stri
     let mut subs: Vec<Contour> = Vec::new();
     let mut missing: Vec<char> = Vec::new();
     let (mut pen_x, mut base_y) = (x, y);
+    let has_kern = face.tables().kern.is_some();
+    let mut kerned = 0;
+    // 同じ行の前の字形（字詰めの組の左側）
+    let mut prev: Option<ttf_parser::GlyphId> = None;
     for ch in text.chars() {
         if ch == '\n' {
             pen_x = x;
             base_y += line_height;
+            prev = None;
             continue;
         }
         if ch == '\r' {
@@ -108,8 +131,18 @@ pub fn text_to_path(font: &[u8], text: &str, x: f64, y: f64, size: f64, id: Stri
             }
             // 字形がない文字は、空白の幅だけ進める
             pen_x += size * 0.5;
+            prev = None;
             continue;
         };
+        if kerning
+            && let Some(l) = prev
+            && let Some(kv) = pair_kerning(&face, l, gid)
+            && kv != 0
+        {
+            pen_x += kv as f64 * k;
+            kerned += 1;
+        }
+        prev = Some(gid);
         let (ox, oy) = (pen_x, base_y);
         // フォントは y が上向きなので、反転してキャンバスへ
         let map = move |fx: f32, fy: f32| p(ox + fx as f64 * k, oy - fy as f64 * k);
@@ -148,5 +181,5 @@ pub fn text_to_path(font: &[u8], text: &str, x: f64, y: f64, size: f64, id: Stri
     entity.paths = Some(paths);
     entity.style.fill = Some("currentColor".into());
     entity.style.stroke = Some("none".into());
-    Ok(TextPath { entity, missing, line_height })
+    Ok(TextPath { entity, missing, line_height, has_kern, kerned })
 }
