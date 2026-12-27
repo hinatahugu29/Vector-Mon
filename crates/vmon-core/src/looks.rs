@@ -347,9 +347,9 @@ pub fn check_looks(recipe: &Recipe, ev: &Evaluation) -> LookReport {
                     if x.w <= 0.0 {
                         continue;
                     }
-                    // 線幅の半分ずつより長く越えるのは、わざと出している（ふたの張り出しなど）とみなす。
+                    // 線幅の半分ずつ、または 1.5 px より長く越えるのは、わざと出している（ふたの張り出しなど）とみなす。
                     // 0.25 px より短い越え方は見えない（角丸の角に端を置いたときなど）。
-                    let limit = 0.9 * (x.w + y.w) / 2.0;
+                    let limit = (0.9 * (x.w + y.w) / 2.0).min(1.5 * unit);
                     for run in open_ends(&x.lines) {
                         if let Some(s) = crossing_from_end(&run, sy, limit)
                             && s > 0.25 * unit

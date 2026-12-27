@@ -4,7 +4,7 @@
   "name": "フォルダ",
   "canvas": { "width": 24, "height": 24, "padding": "$padding" },
   "parameters": {
-    "padding": { "value": 2, "min": 0, "max": 5, "step": 0.5 },
+    "padding": { "value": 2, "min": 1, "max": 5, "step": 0.5 },
     "stroke_width": { "value": 2, "min": 0.5, "max": 3.5, "step": 0.25 },
     "radius": { "value": 2, "min": 0, "max": 5, "step": 0.5 },
     "tab_w": { "value": 7, "min": 4, "max": 12, "step": 0.5 },

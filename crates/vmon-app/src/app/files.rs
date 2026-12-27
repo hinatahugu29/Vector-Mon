@@ -157,6 +157,23 @@ impl VectorMonApp {
         }
     }
 
+    /// パラメータの範囲の両端の点検。編集のたびに作り直す。
+    pub fn ranges(&mut self) -> &vmon_core::ranges::RangeReport {
+        if self.ranges_cache.as_ref().map(|(r, _)| *r) != Some(self.rev) {
+            let rep = vmon_core::ranges::check_ranges(&self.recipe);
+            self.ranges_cache = Some((self.rev, rep));
+        }
+        &self.ranges_cache.as_ref().unwrap().1
+    }
+
+    /// パラメータを範囲の端の値にしてみる（Undo で戻せる）。
+    pub fn try_param_value(&mut self, name: &str, value: f64) {
+        let Some(i) = self.recipe.parameters.0.iter().position(|p| p.name == name) else { return };
+        if self.edit(None, |r| r.parameters.0[i].value = vmon_core::recipe::Num::Lit(value)) {
+            self.set_status(true, format!("{name} を {} にしました（Ctrl+Z で戻せます）", vmon_core::recipe::fmt_num(value)));
+        }
+    }
+
     /// 見た目の点検（線幅込みで崩れて見える形）。編集のたびに作り直す。
     pub fn looks(&mut self) -> &vmon_core::looks::LookReport {
         if self.looks_cache.as_ref().map(|(r, _)| *r) != Some(self.rev) {

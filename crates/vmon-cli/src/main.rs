@@ -87,6 +87,9 @@ fn report(recipe: &Recipe) -> bool {
     for i in vmon_core::looks::check_looks(recipe, &ev).issues {
         println!("  [見た目・{}] {}", i.kind.label(), i.message);
     }
+    for i in vmon_core::ranges::check_ranges(recipe).issues {
+        println!("  [範囲の端] {}", i.text());
+    }
     for n in vmon_core::color::color_notes(recipe, &ev) {
         println!("  [色] {n}");
     }

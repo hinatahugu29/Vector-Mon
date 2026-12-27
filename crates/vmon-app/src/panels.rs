@@ -382,6 +382,7 @@ pub fn right_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Contex
     preview(app, ui, ctx);
     pixel_check(app, ui);
     looks_check(app, ui);
+    ranges_check(app, ui);
     crate::style_ui::color_notes_ui(app, ui);
 
     section(ui, "書き出し");
@@ -518,6 +519,52 @@ fn preview(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
 }
 
 /// 画素の揃い: 水平・垂直の辺が、指定の大きさで画素の境目に乗っているか（にじまないか）。
+fn ranges_check(app: &mut VectorMonApp, ui: &mut egui::Ui) {
+    let rep = app.ranges().clone();
+    if rep.checked == 0 {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("範囲の両端").strong());
+        if rep.issues.is_empty() {
+            ui.colored_label(COLOR_OK, "✔ 両端でも崩れない");
+        } else {
+            ui.colored_label(COLOR_WARN, format!("崩れる端 {}", rep.issues.len()));
+        }
+    })
+    .response
+    .on_hover_text(format!(
+        "数値のパラメータを 1 つずつ min・max にして作り直し、今の値では出ていないエラー・消える図形・満たさなくなる拘束・見た目の問題を探します（{} 通り）。ほかのパラメータは今の値のままで、同時に端へ寄せた組み合わせは調べません",
+        rep.checked
+    ));
+    let mut last: Option<(String, vmon_core::ranges::End)> = None;
+    for issue in &rep.issues {
+        if last.as_ref() != Some(&(issue.param.clone(), issue.end)) {
+            last = Some((issue.param.clone(), issue.end));
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{} = {}（{}）", issue.param, vmon_core::recipe::fmt_num(issue.value), issue.end.label()))
+                        .color(COLOR_WARN)
+                        .small()
+                        .strong(),
+                );
+                if ui.small_button("その値にしてみる").on_hover_text("パラメータをこの値にします。Ctrl+Z で戻せます").clicked() {
+                    app.try_param_value(&issue.param, issue.value);
+                }
+            });
+        }
+        let r = ui.add(egui::Label::new(RichText::new(format!("  {}", issue.message)).color(COLOR_WARN).small()).sense(egui::Sense::click()));
+        if let Some(e) = issue.entity {
+            if r.hovered() {
+                app.highlight.push((e, None));
+            }
+            if r.on_hover_text("クリックで選択").clicked() {
+                app.set_selection(&[e], Some(e));
+            }
+        }
+    }
+}
+
 fn looks_check(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     let rep = app.looks().clone();
     ui.horizontal(|ui| {

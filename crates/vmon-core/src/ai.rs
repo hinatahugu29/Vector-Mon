@@ -44,6 +44,9 @@ pub fn fix_request(recipe: &Recipe, ev: &Evaluation, request: &str) -> Option<St
     for i in crate::looks::check_looks(recipe, ev).issues {
         problems.push(format!("- [見た目・{}] {}", i.kind.label(), i.message));
     }
+    for i in crate::ranges::check_ranges(recipe).issues {
+        problems.push(format!("- [範囲の端] {}", i.text()));
+    }
     for n in crate::color::color_notes(recipe, ev) {
         problems.push(format!("- [色] {n}"));
     }
@@ -66,6 +69,7 @@ pub fn fix_request(recipe: &Recipe, ev: &Evaluation, request: &str) -> Option<St
 - 拘束は「確かめる宣言」です。拘束を消して問題を隠さず、図形の式の側を直してください。意図が合わない拘束だけは理由を添えて変えてください。\n\
 - 画素の問題は、24 px などで水平・垂直の辺が整数画素に乗るように位置や線幅を選ぶ、という意味です。\n\
 - 見た目の問題は、線幅の分の太さ（線は輪郭から線幅/2 ずつ広がり、round の線端は端点から線幅/2 はみ出す）まで含めて形が崩れて見える、という意味です。寸法の式やパラメータを直して解消してください。\n\
+- 範囲の端の問題は、そのパラメータを min / max にしたときだけ崩れる、という意味です。式で崩れないようにするか、崩れない範囲に min / max を狭めてください（狭めたときは理由を書いてください）。\n\
 - 何を変えたかを JSON の前に短く書いてください。\n\n";
     s += "## 今のレシピ\n\n```json\n";
     s += recipe.to_json_pretty().trim_end();

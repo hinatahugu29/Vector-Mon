@@ -12,6 +12,7 @@ pub mod edit;
 pub mod eval;
 pub mod expr;
 pub mod geom;
+pub mod ranges;
 pub mod recipe;
 pub mod relate;
 pub mod import;
