@@ -414,3 +414,23 @@ fn typing_a_value_outside_the_range_widens_it() {
     assert_eq!(free.set_value_widening(Num::Lit(100.0)), None);
     assert_eq!(free.max, None);
 }
+
+#[test]
+fn snap_only_points_on_circles_ellipses_and_rect_edges() {
+    use vmon_core::edit::snap_targets;
+    let r = recipe(r#"{ "id": "c", "type": "circle", "cx": 6, "cy": 6, "r": 3 },
+                      { "id": "e", "type": "ellipse", "cx": 16, "cy": 6, "rx": 4, "ry": 2 },
+                      { "id": "b", "type": "rect", "x": 4, "y": 14, "w": 10, "h": 6, "r": 1 }"#);
+    let ev = evaluate(&r);
+    let t = snap_targets(&r, &ev, None, true);
+    let at = |l: &str| t.iter().find(|t| t.label == l).map(|t| t.pos);
+    assert_eq!(at("c.top"), Some(p(6.0, 3.0)));
+    assert_eq!(at("c.left"), Some(p(3.0, 6.0)));
+    assert_eq!(at("e.top"), Some(p(16.0, 4.0)));
+    assert_eq!(at("e.left"), Some(p(12.0, 6.0)));
+    assert_eq!(at("b.top"), Some(p(9.0, 14.0)), "角丸の矩形でも辺の真ん中");
+    assert_eq!(at("b.right"), Some(p(14.0, 17.0)));
+    // 拘束の名前付きの点は増やしていない
+    let names: Vec<String> = ev.entities[0].as_ref().unwrap().geom.named_points().into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, vec!["center".to_string()]);
+}

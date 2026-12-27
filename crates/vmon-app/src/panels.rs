@@ -151,8 +151,10 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             && app.recipe.parameters.get(&name).is_none();
         if ui.add_enabled(valid, egui::Button::new("追加")).clicked() {
+            // 範囲は「変数に」と同じ決め方（値とキャンバスの大きさから）
             app.edit(None, |r| {
-                r.parameters.0.push(Param { name, value: Num::Lit(1.0), min: Some(0.0), max: Some(12.0), step: Some(0.5), group: None })
+                let (min, max, step) = vmon_core::edit::suggest_param_range(r, 1.0, 0.5);
+                r.parameters.0.push(Param { name, value: Num::Lit(1.0), min, max, step, group: None })
             });
             app.new_param_name.clear();
         }

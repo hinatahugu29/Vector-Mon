@@ -582,11 +582,26 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                 *last = DragResult::default();
                 match drag_params(r, start, entity, name, to) {
                     Ok(ch) => {
+                        // 範囲（min・max）の端で止まったパラメータには印を付ける
+                        let mut at_edge = false;
                         let s: Vec<String> = ch
                             .iter()
-                            .map(|(n, v)| format!("${n}={}", vmon_core::recipe::fmt_num(*v)))
+                            .map(|(n, v)| {
+                                let edge = r.parameters.get(n).and_then(|p| {
+                                    if p.max == Some(*v) {
+                                        Some("（上限）")
+                                    } else if p.min == Some(*v) {
+                                        Some("（下限）")
+                                    } else {
+                                        None
+                                    }
+                                });
+                                at_edge |= edge.is_some();
+                                format!("${n}={}{}", vmon_core::recipe::fmt_num(*v), edge.unwrap_or(""))
+                            })
                             .collect();
-                        param_msg = Some((true, if s.is_empty() { "パラメータ調整: 変化なし".into() } else { format!("パラメータ調整: {}", s.join(", ")) }));
+                        let tail = if at_edge { " — 範囲の端です。パラメータの値の欄に入力すると範囲を広げられます" } else { "" };
+                        param_msg = Some((true, if s.is_empty() { "パラメータ調整: 変化なし".into() } else { format!("パラメータ調整: {}{tail}", s.join(", ")) }));
                     }
                     Err(m) => param_msg = Some((false, m)),
                 }
@@ -1146,6 +1161,25 @@ mod tests {
             _ => panic!("数値のまま"),
         }
         assert!(matches!(app.recipe.entities[0].r, Some(Num::Expr(_))), "式は残る");
+    }
+
+    #[test]
+    fn shift_drag_tells_when_a_parameter_stops_at_its_range() {
+        let r = Recipe::from_json_str(
+            r#"{ "format": "vector-mon/recipe", "version": 1, "canvas": { "width": 24, "height": 24 },
+                 "parameters": { "s": { "value": 6, "min": 1, "max": 7, "step": 0.5 } },
+                 "entities": [{ "id": "hex", "type": "polygon", "cx": 12, "cy": 12, "r": "$s", "sides": 6 }] }"#,
+        )
+        .unwrap();
+        let mut app = VectorMonApp::with_state(Settings::default(), r);
+        app.selected = Some(0);
+        drag_with(&mut app, p(12.0, 6.0), p(12.0, 3.0), egui::Modifiers { shift: true, ..Default::default() });
+        match app.recipe.parameters.get("s").unwrap().value {
+            Num::Lit(v) => assert_eq!(v, 7.0, "max で止まる"),
+            _ => panic!(),
+        }
+        let (ok, msg, _) = app.status.clone().expect("知らせが出る");
+        assert!(ok && msg.contains("$s=7（上限）") && msg.contains("範囲を広げられます"), "{msg}");
     }
 
     #[test]

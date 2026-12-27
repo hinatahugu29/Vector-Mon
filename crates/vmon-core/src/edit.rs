@@ -795,9 +795,22 @@ pub fn duplicate_entity(recipe: &mut Recipe, entity: usize, offset: f64) -> usiz
     entity + 1
 }
 
-/// 図形の点（名前付きの点に、正多角形・星の中心を足したもの）。吸着に使う。`geom` はその図形の形（複製なら複製前の形）。
+/// 図形の点（名前付きの点に、正多角形・星の中心、円・楕円の上下左右、矩形の辺の真ん中を足したもの）。吸着に使う。`geom` はその図形の形（複製なら複製前の形）。
 pub fn entity_points(recipe: &Recipe, ev: &Evaluation, entity: usize, geom: &Geom) -> Vec<(String, P)> {
     let mut v = geom.named_points();
+    // 吸着だけに使う点（拘束の名前付きの点にはない）: 円・楕円の上下左右、矩形の辺の真ん中
+    let extra: Vec<(&str, P)> = match geom.base() {
+        Geom::Circle { c, r } => vec![("top", p(c.x, c.y - r)), ("right", p(c.x + r, c.y)), ("bottom", p(c.x, c.y + r)), ("left", p(c.x - r, c.y))],
+        Geom::Ellipse { c, rx, ry } => vec![("top", p(c.x, c.y - ry)), ("left", p(c.x - rx, c.y))],
+        Geom::Rect { x, y, w, h, .. } => vec![
+            ("top", p(x + w / 2.0, *y)),
+            ("right", p(x + w, y + h / 2.0)),
+            ("bottom", p(x + w / 2.0, y + h)),
+            ("left", p(*x, y + h / 2.0)),
+        ],
+        _ => Vec::new(),
+    };
+    v.extend(extra.into_iter().map(|(n, q)| (n.to_string(), q)));
     if recipe.entities.get(entity).is_some_and(|e| e.kind == "polygon")
         && let Some(Ok(ee)) = ev.entities.get(entity)
         && let (Some(cx), Some(cy)) = (ee.value("cx"), ee.value("cy"))

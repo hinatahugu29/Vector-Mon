@@ -685,6 +685,8 @@ impl VectorMonApp {
         }
         // 作図ツール・複製・矢印キー移動
         if !typing {
+            // 矢印キーはスナップの刻みずつ（スナップなしなら 0.5）、Shift で 2 倍
+            let unit = if self.settings.snap > 0.0 { self.settings.snap } else { 0.5 };
             let (tool, dup, nudge) = ctx.input_mut(|i| {
                 use crate::canvas::Tool;
                 let none = egui::Modifiers::NONE;
@@ -693,7 +695,7 @@ impl VectorMonApp {
                     .find(|(k, _)| i.consume_key(none, *k))
                     .map(|(_, t)| t);
                 let dup = i.consume_key(egui::Modifiers::COMMAND, egui::Key::D);
-                let step = if i.modifiers.shift { 1.0 } else { 0.5 };
+                let step = if i.modifiers.shift { unit * 2.0 } else { unit };
                 let mut d = (0.0, 0.0);
                 for (k, dx, dy) in [
                     (egui::Key::ArrowLeft, -1.0, 0.0),
@@ -1066,7 +1068,7 @@ impl eframe::App for VectorMonApp {
                         ui.colored_label(if *ok { COLOR_OK } else { COLOR_BAD }, msg);
                     }
                 } else {
-                    ui.label("ホイール: ズーム / 中ボタン・Space+ドラッグ: パン / Alt: スナップなし / 橙の点は式で決まる軸（動かない） / Shift+ドラッグ: 式のパラメータを調整");
+                    ui.label("ホイール: ズーム / 中ボタン・Space+ドラッグ: パン / Alt: スナップ・吸着なし / Ctrl+ドラッグ: 縦横・45° に固定 / 緑の輪: ほかの図形の点に吸着 / 橙の点は式で決まる軸（動かない） / Shift+ドラッグ: 式のパラメータを調整");
                 }
             });
         });
