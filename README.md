@@ -150,6 +150,23 @@ CLI: `vector-mon-cli import-svg icon.svg --out icon.json`
 （アプリの「AI → チャット AI 向けの説明書をコピー」と同じ中身）。返答はコピーして「AI → AI の返答を貼り付けて取り込む」を押すと、今のレシピとの違い（図形・パラメータ・色ごと）が一覧になり、選んだ変更だけを取り込めます（全部置き換えることもできます）。
 「AI → 修正依頼文を作る」は、エラー・満たしていない拘束・にじむ辺・見た目の点検・範囲の両端と今のレシピに、書き足した依頼を添えた文をコピーします（CLI は `fix-request`）。
 
+### MCP サーバー（試作）
+
+`vector-mon-cli mcp` は、MCP のクライアント（チャット AI のアプリなど）から呼べるサーバーとして動きます（標準入出力、1 行 1 つの JSON-RPC）。
+AI が自分でレシピを検査し、描いた PNG を見ながら直せるようになります。
+
+| ツール | すること |
+|---|---|
+| `recipe_guide` | 説明書（`docs/recipe-guide.md`）を返す |
+| `check_recipe` | エラー・拘束・画素の揃い・見た目の点検・範囲の両端・色の注意を返す（CLI の `check` と同じ） |
+| `render_png` | PNG に描いて画像で返す（`size` 既定 256・最大 1024、`foreground` は #rrggbb）。検査の結果も添える |
+| `render_svg` | SVG の文字列を返す |
+| `fix_request` | 修正依頼文を返す（`request` で依頼を書き足せる） |
+
+- レシピは JSON の文字列で受け取ります。ファイルは読み書きしません。
+- クライアントの設定には、`vector-mon-cli.exe` の場所と引数 `mcp` を書きます（例: `{"mcpServers": {"vector-mon": {"command": "E:\\path\\to\\vector-mon-cli.exe", "args": ["mcp"]}}}`。書く場所はクライアントごとに違います）。
+- 標準入出力でのやり取り（初期化・ツールの一覧・各ツールの呼び出し・壊れた入力）は確かめましたが、実際のクライアントにつないでの確認はまだです。
+
 ## サンプル
 
 `examples/recipes/`: フォルダ（`folder.json`）、虫眼鏡（`magnifier.json`）、歯車（`gear.json`、回転配列）、家（`house.json`、左右ミラー）、フォルダに追加（`folder_add.json`、引き算ですき間を空けたバッジ）。

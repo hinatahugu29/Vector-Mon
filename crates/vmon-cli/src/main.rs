@@ -1,5 +1,7 @@
 //! Vector-Mon の最小 CLI。レシピの検査と SVG / PNG 書き出し（AI エージェント・スクリプト向け）。
 
+mod mcp;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -29,6 +31,9 @@ Vector-Mon CLI（試作）
       SVG からレシピの下書きを作る（--out がなければ標準出力へ）。読めなかったものは標準エラーに出す
   vector-mon-cli guide
       チャット AI 向けのレシピ説明書を表示する
+  vector-mon-cli mcp
+      MCP サーバーとして動く（標準入出力）。ツール: recipe_guide / check_recipe / render_png / render_svg / fix_request
+      レシピは JSON の文字列で受け取り、ファイルは読み書きしない
 ";
 
 const GUIDE: &str = include_str!("../../../docs/recipe-guide.md");
@@ -44,9 +49,17 @@ fn read_recipe(arg: &str) -> Result<Recipe, String> {
     Recipe::from_ai_text(&text)
 }
 
-fn report(recipe: &Recipe) -> bool {
+/// 検査の報告（CLI の check、MCP の check で同じもの）。2 つ目はエラーがないか。
+fn report_text(recipe: &Recipe) -> (String, bool) {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    macro_rules! p {
+        ($($t:tt)*) => {
+            let _ = writeln!(out, $($t)*);
+        };
+    }
     let ev = evaluate(recipe);
-    println!(
+    p!(
         "{}: {}x{}、図形 {}、描画要素 {}",
         if recipe.name.is_empty() { "(無名)" } else { &recipe.name },
         ev.width,
@@ -56,7 +69,7 @@ fn report(recipe: &Recipe) -> bool {
     );
     for d in &ev.diagnostics {
         let tag = if d.level == Level::Error { "エラー" } else { "警告" };
-        println!("  [{tag}] {}: {}", d.place, d.message);
+        p!("  [{tag}] {}: {}", d.place, d.message);
     }
     for st in &ev.constraints {
         let c = &recipe.constraints[st.index];
@@ -65,7 +78,7 @@ fn report(recipe: &Recipe) -> bool {
             ConstraintState::Violated => format!("満たしていない（残差 {:.4}）", st.residual),
             ConstraintState::Unevaluated(r) => format!("未評価: {r}"),
         };
-        println!(
+        p!(
             "  拘束[{}] {} {} {}: {state}",
             st.index,
             c.kind,
@@ -76,24 +89,31 @@ fn report(recipe: &Recipe) -> bool {
     let px = ev.width.max(ev.height).round().max(1.0) as u32;
     let rep = vmon_core::pixel::check_pixels(recipe, &ev, px);
     for n in &rep.notes {
-        println!("  [画素 {px}px] {n}");
+        p!("  [画素 {px}px] {n}");
     }
     for i in &rep.issues {
-        println!("  [画素 {px}px] {}: {}", i.id, i.message);
+        p!("  [画素 {px}px] {}: {}", i.id, i.message);
     }
     for i in &rep.curve_issues {
-        println!("  [画素 {px}px・曲線の端（目安）] {}: {}", i.id, i.message);
+        p!("  [画素 {px}px・曲線の端（目安）] {}: {}", i.id, i.message);
     }
     for i in vmon_core::looks::check_looks(recipe, &ev).issues {
-        println!("  [見た目・{}] {}", i.kind.label(), i.message);
+        p!("  [見た目・{}] {}", i.kind.label(), i.message);
     }
     for i in vmon_core::ranges::check_ranges(recipe).issues {
-        println!("  [範囲の端] {}", i.text());
+        p!("  [範囲の端] {}", i.text());
     }
     for n in vmon_core::color::color_notes(recipe, &ev) {
-        println!("  [色] {n}");
+        p!("  [色] {n}");
     }
-    ev.error_count() == 0
+    let ok = ev.error_count() == 0;
+    (out, ok)
+}
+
+fn report(recipe: &Recipe) -> bool {
+    let (t, ok) = report_text(recipe);
+    print!("{t}");
+    ok
 }
 
 fn run() -> Result<bool, String> {
@@ -233,6 +253,11 @@ fn run() -> Result<bool, String> {
         }
         Some("guide") => {
             print!("{GUIDE}");
+            Ok(true)
+        }
+        Some("mcp") => {
+            eprintln!("vector-mon MCP サーバー（標準入出力）。入力が閉じると終わります");
+            mcp::serve()?;
             Ok(true)
         }
         Some("--version") => {

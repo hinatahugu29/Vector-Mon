@@ -11,3 +11,5 @@ path = "src/main.rs"
 
 [dependencies]
 vmon-core = { path = "../vmon-core" }
+# MCP サーバーの JSON-RPC（vmon-core が既に使っているもの。MIT OR Apache-2.0）
+serde_json = "1"
