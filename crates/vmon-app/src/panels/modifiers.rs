@@ -26,6 +26,15 @@ pub(super) fn parse_ids(s: &str) -> Vec<String> {
 }
 
 /// モディファイア（ミラー・回転配列・引き算・交差）の一覧と編集。
+/// その切り抜きが今切っている図形の id（描く図形の並び順。複製は元の図形で数える）。
+fn cut_targets(app: &VectorMonApp, mi: usize) -> Vec<String> {
+    let Some(ci) = app.ev.cuts.iter().position(|c| c.modifier == mi) else { return Vec::new() };
+    let mut idx: Vec<usize> = app.ev.scene.iter().filter(|it| !it.copy && it.cuts.iter().any(|r| r.cut == ci)).map(|it| it.entity).collect();
+    idx.sort_unstable();
+    idx.dedup();
+    idx.into_iter().filter_map(|i| app.recipe.entities.get(i)).map(|e| e.id.clone()).collect()
+}
+
 pub(super) fn modifiers_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     section(ui, "モディファイア");
     if app.recipe.modifiers.is_empty() {
@@ -55,13 +64,34 @@ pub(super) fn modifiers_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             });
         });
         let is_bool = m.kind == "subtract" || m.kind == "intersect";
+        let sel_ids: Vec<String> = app.selection().into_iter().filter_map(|i| app.recipe.entities.get(i)).map(|e| e.id.clone()).collect();
+        let put_tip = if sel_ids.is_empty() { "キャンバスで図形を選んでから押すと、選んでいる図形を入れます".to_string() } else { format!("選んでいる図形（{}）を入れます", sel_ids.join(", ")) };
         ui.horizontal(|ui| {
             ui.label(if is_bool { "切られる図形" } else { "対象" });
-            if let Some(s) = text_field(ui, ("mod_ent", mi), &ids_text(&m.entities), 150.0, "id, id") {
+            let all_before = is_bool && m.entities.is_empty();
+            if all_before {
+                ui.label(RichText::new("型より前の全部").color(COLOR_DIM));
+            } else if let Some(s) = text_field(ui, ("mod_ent", mi), &ids_text(&m.entities), 150.0, "id, id") {
                 let ids = parse_ids(&s);
                 app.edit(None, |r| r.modifiers[mi].entities = ids);
             }
+            if ui.add_enabled(!sel_ids.is_empty(), egui::Button::new("選択を入れる").small()).on_hover_text(&put_tip).on_disabled_hover_text(&put_tip).clicked() {
+                let ids = sel_ids.clone();
+                app.edit(None, |r| r.modifiers[mi].entities = ids);
+            }
         });
+        if is_bool {
+            let mut all_before = m.entities.is_empty();
+            if ui
+                .checkbox(&mut all_before, "型より前（下）に描く図形をすべて切る")
+                .on_hover_text("切られる図形を書かず、型の図形より前に並ぶ図形すべてを切ります（補助線と型の図形は切りません。型より後に足した図形は切られません）")
+                .changed()
+            {
+                // 外すときは、今切られている図形を書き出して始める
+                let ids: Vec<String> = if all_before { Vec::new() } else { cut_targets(app, mi) };
+                app.edit(None, |r| r.modifiers[mi].entities = ids);
+            }
+        }
         let numrow = |app: &mut VectorMonApp, ui: &mut egui::Ui, label: &str, key: &str, cur: Option<Num>, def: &str, set: fn(&mut Modifier, Option<Num>)| {
             ui.horizontal(|ui| {
                 ui.label(label);
@@ -87,6 +117,10 @@ pub(super) fn modifiers_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                     ui.label("型の図形");
                     if let Some(s) = text_field(ui, ("mod_cut", mi), &ids_text(&m.cutters), 150.0, "id, id") {
                         let ids = parse_ids(&s);
+                        app.edit(None, |r| r.modifiers[mi].cutters = ids);
+                    }
+                    if ui.add_enabled(!sel_ids.is_empty(), egui::Button::new("選択を入れる").small()).on_hover_text(&put_tip).on_disabled_hover_text(&put_tip).clicked() {
+                        let ids = sel_ids.clone();
                         app.edit(None, |r| r.modifiers[mi].cutters = ids);
                     }
                 });
@@ -150,21 +184,13 @@ pub(super) fn modifiers_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                     ui.selectable_value(&mut app.new_mod_kind, k.to_string(), modifier_label(k));
                 }
             });
-        if ui.button("追加").on_hover_text("選択中の図形を対象にして追加します").clicked() {
+        if ui
+            .button("追加")
+            .on_hover_text("選んでいる図形を対象にして追加します。引き算・交差は、いちばん上に描く図形が型、ほかが切られる図形。1 つだけ選んでいれば、それを型にして、それより前に描く図形すべてを切ります")
+            .clicked()
+        {
             let kind = app.new_mod_kind.clone();
-            let target: Vec<String> = app.selected.and_then(|i| app.recipe.entities.get(i)).map(|e| vec![e.id.clone()]).unwrap_or_default();
-            app.edit(None, |r| {
-                r.modifiers.push(Modifier {
-                    kind: kind.clone(),
-                    entities: target,
-                    count: (kind == "rotate_array").then_some(Num::Lit(6.0)),
-                    amount: (kind == "offset").then_some(Num::Lit(1.0)),
-                    ..Default::default()
-                })
-            });
-            if kind == "subtract" || kind == "intersect" {
-                app.set_status(true, "「型の図形」に、切り抜きに使う図形の id を入れてください");
-            }
+            app.add_modifier(&kind);
         }
     });
 }

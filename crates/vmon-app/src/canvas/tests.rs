@@ -648,3 +648,28 @@ fn offset_modifier_follows_the_shape() {
     assert_eq!(lit(&app.recipe.entities[0].r), 6.0);
     assert!(grown(&app).contains(p(19.8, 12.0)));
 }
+
+#[test]
+fn adding_a_cut_fills_both_fields_from_the_selection() {
+    let mut app = app_with(
+        r#"{ "id": "body", "type": "rect", "x": 2, "y": 2, "w": 20, "h": 20 },
+           { "id": "tab", "type": "rect", "x": 2, "y": 0, "w": 8, "h": 4 },
+           { "id": "badge", "type": "circle", "cx": 18, "cy": 6, "r": 3 }"#,
+    );
+    // 2 つ以上: いちばん上（並びで最後）の図形が型、ほかが切られる図形（選んだ順によらない）
+    app.set_selection(&[2, 0], Some(2));
+    app.add_modifier("subtract");
+    let m = &app.recipe.modifiers[0];
+    assert_eq!((m.entities.clone(), m.cutters.clone()), (vec!["body".to_string()], vec!["badge".to_string()]));
+    // 1 つだけ: それを型にして、それより前の図形すべてを切る（entities は書かない）
+    app.set_selection(&[2], None);
+    app.add_modifier("intersect");
+    let m = &app.recipe.modifiers[1];
+    assert!(m.entities.is_empty());
+    assert_eq!(m.cutters, ["badge"]);
+    assert!(app.ev.diagnostics.iter().all(|d| d.level != vmon_core::eval::Level::Error), "{:?}", app.ev.diagnostics);
+    // ほかの種類は、選んでいる図形すべてが対象
+    app.set_selection(&[0, 1], None);
+    app.add_modifier("mirror");
+    assert_eq!(app.recipe.modifiers[2].entities, ["body", "tab"]);
+}

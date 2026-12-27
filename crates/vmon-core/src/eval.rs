@@ -927,13 +927,24 @@ pub fn evaluate(recipe: &Recipe) -> Evaluation {
                     }),
                 }
             }
-            if m.entities.is_empty() || m.cutters.is_empty() {
+            if m.cutters.is_empty() {
                 diags.push(Diagnostic {
                     level: Level::Error,
                     place: place.clone(),
-                    message: format!("{} には entities（切られる図形）と cutters（型の図形）の両方が要ります", m.kind),
+                    message: format!("{} には cutters（型の図形）が要ります", m.kind),
                 });
                 continue;
+            }
+            // entities を書かなければ、型の図形（いちばん後のもの）より前に描く図形すべてを切る。
+            // 補助線と型の図形（このモディファイアの型も、それまでの切り抜きの型も）は切らない。
+            let before_all = m.entities.is_empty();
+            if before_all {
+                let last = cutter_set.iter().copied().max().unwrap_or(0);
+                for (i, e) in recipe.entities.iter().enumerate().take(last) {
+                    if !e.construction && !cutter_set.contains(&i) {
+                        targets.insert(i);
+                    }
+                }
             }
             if let Some(i) = targets.iter().find(|i| cutter_set.contains(i)) {
                 diags.push(Diagnostic {
@@ -967,13 +978,22 @@ pub fn evaluate(recipe: &Recipe) -> Evaluation {
             let idx = cuts.len();
             cuts.push(Cut { op, shapes, gap, modifier: mi });
             let keep = m.keep.unwrap_or(false);
+            let mut hit = 0;
             for it in scene.iter_mut() {
-                if it.targeted_by(&targets) {
+                if it.targeted_by(&targets) && !(before_all && it.cutter) {
+                    hit += 1;
                     it.cuts.push(CutRef { cut: idx, transform: Affine::IDENTITY });
                 }
                 if !keep && cutter_set.contains(&it.entity) {
                     it.cutter = true;
                 }
+            }
+            if before_all && hit == 0 && !cutter_set.is_empty() {
+                diags.push(Diagnostic {
+                    level: Level::Warning,
+                    place: place.clone(),
+                    message: "型の図形より前（下）に、切られる図形がありません（型の図形を後ろへ並べ替えるか、切られる図形を entities に書いてください）".into(),
+                });
             }
             continue;
         }

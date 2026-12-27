@@ -259,6 +259,43 @@ impl VectorMonApp {
         self.set_status(true, format!("「広げた形」モディファイアを足しました（図形 {n}。幅と角はモディファイア欄で変えられます）"));
     }
 
+    /// モディファイアを足す。選んでいる図形を対象にする。
+    /// 引き算・交差は、2 つ以上選んでいればいちばん上に描く図形（並びで最後）を型、残りを切られる図形に、
+    /// 1 つだけなら、それを型にして「それより前に描く図形すべて」を切る。
+    pub fn add_modifier(&mut self, kind: &str) {
+        let sel = self.selection();
+        let id = |i: usize| self.recipe.entities[i].id.clone();
+        let mut m = vmon_core::recipe::Modifier {
+            kind: kind.to_string(),
+            count: (kind == "rotate_array").then_some(vmon_core::recipe::Num::Lit(6.0)),
+            amount: (kind == "offset").then_some(vmon_core::recipe::Num::Lit(1.0)),
+            ..Default::default()
+        };
+        let msg = if kind == "subtract" || kind == "intersect" {
+            match sel.iter().copied().max() {
+                None => "「型の図形」に、切り抜きに使う図形を入れてください（図形を選んで「選択を入れる」）".to_string(),
+                Some(top) => {
+                    m.cutters = vec![id(top)];
+                    m.entities = sel.iter().copied().filter(|&i| i != top).map(id).collect();
+                    if m.entities.is_empty() {
+                        format!("「{}」を型にして、それより前（下）に描く図形すべてを切ります", id(top))
+                    } else {
+                        format!("いちばん上の「{}」を型にして、ほかの {} 個を切ります（逆にするときは欄の「選択を入れる」で）", id(top), m.entities.len())
+                    }
+                }
+            }
+        } else {
+            m.entities = sel.iter().copied().map(id).collect();
+            if m.entities.is_empty() {
+                "「対象」に図形を入れてください（図形を選んで「選択を入れる」）".to_string()
+            } else {
+                format!("図形 {} 個を対象にして足しました", m.entities.len())
+            }
+        };
+        self.edit(None, |r| r.modifiers.push(m));
+        self.set_status(true, msg);
+    }
+
     pub fn copy_outline_svg(&mut self, ctx: &egui::Context) {
         ctx.copy_text(vmon_core::outline::to_outline_svg(&self.ev, &self.recipe.name, vmon_core::outline::DEFAULT_TOL));
         self.set_status(true, "輪郭 SVG（1 本のパス）をクリップボードへコピーしました");

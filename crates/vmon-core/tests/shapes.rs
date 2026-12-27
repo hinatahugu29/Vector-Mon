@@ -865,3 +865,48 @@ fn later_modifiers_take_an_offset_only_with_all_its_sources() {
     let ev = evaluate(&r);
     assert_eq!(ev.scene.iter().filter(|it| !it.sources.is_empty()).count(), 2, "両方ならミラーする");
 }
+
+#[test]
+fn a_cut_without_entities_takes_everything_drawn_before_the_cutter() {
+    let mut r = recipe(
+        r##"{ "id": "guide", "type": "line", "construction": true, "x1": 0, "y1": 6, "x2": 24, "y2": 6 },
+           { "id": "body", "type": "rect", "x": 2, "y": 2, "w": 20, "h": 20 },
+           { "id": "hole", "type": "circle", "cx": 6, "cy": 18, "r": 2 },
+           { "id": "bar", "type": "line", "x1": 2, "y1": 6, "x2": 22, "y2": 6 },
+           { "id": "badge", "type": "circle", "cx": 18, "cy": 6, "r": 3 },
+           { "id": "later", "type": "line", "x1": 14, "y1": 6, "x2": 22, "y2": 6 }"##,
+    );
+    r.modifiers.push(Modifier { kind: "subtract".into(), entities: vec!["body".into()], cutters: vec!["hole".into()], ..Default::default() });
+    r.modifiers.push(Modifier { kind: "subtract".into(), cutters: vec!["badge".into()], ..Default::default() });
+    let ev = evaluate(&r);
+    assert!(errors(&r).is_empty(), "{:?}", errors(&r));
+    let cut_by = |id: &str, n: usize| {
+        let i = r.entity_index(id).unwrap();
+        ev.scene.iter().filter(|it| it.entity == i).all(|it| it.cuts.iter().any(|c| ev.cuts[c.cut].modifier == n))
+            && ev.scene.iter().any(|it| it.entity == i)
+    };
+    // 型より前の図形は切る
+    assert!(cut_by("body", 1) && cut_by("bar", 1));
+    // 補助線・それまでの型・型より後の図形は切らない
+    let idx = |id: &str| r.entity_index(id).unwrap();
+    for id in ["guide", "hole", "later"] {
+        assert!(ev.scene.iter().filter(|it| it.entity == idx(id)).all(|it| it.cuts.iter().all(|c| ev.cuts[c.cut].modifier != 1)), "{id}");
+    }
+    // 前のモディファイアの複製（ミラー）も切る
+    let bar_i = idx("bar");
+    r.modifiers.insert(0, Modifier { kind: "mirror".into(), entities: vec!["bar".into()], ..Default::default() });
+    let ev = evaluate(&r);
+    let bars: Vec<_> = ev.scene.iter().filter(|it| it.entity == bar_i).collect();
+    assert_eq!(bars.len(), 2);
+    assert!(bars.iter().all(|it| it.cuts.iter().any(|c| ev.cuts[c.cut].modifier == 2)));
+    // 型がいちばん下なら、切られる図形がないと知らせる
+    let mut low = recipe(
+        r#"{ "id": "badge", "type": "circle", "cx": 18, "cy": 6, "r": 3 },
+           { "id": "body", "type": "rect", "x": 2, "y": 2, "w": 20, "h": 20 }"#,
+    );
+    low.modifiers.push(Modifier { kind: "subtract".into(), cutters: vec!["badge".into()], ..Default::default() });
+    assert!(evaluate(&low).diagnostics.iter().any(|d| d.level == Level::Warning && d.message.contains("切られる図形がありません")));
+    // 型もなければエラー
+    low.modifiers[0].cutters.clear();
+    assert!(errors(&low).iter().any(|e| e.contains("cutters")));
+}
