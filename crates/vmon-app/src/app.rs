@@ -75,6 +75,9 @@ pub struct VectorMonApp {
     pub selected: Option<usize>,
     /// Ctrl+クリックで選んだ 2 つ目の図形（関係を付ける相手）。
     pub selected2: Option<usize>,
+    /// まとめて選んだほかの図形（`multi_for` が `selected` と同じときだけ有効。選択が別の道で変わったら自然に外れる）。
+    pub multi: Vec<usize>,
+    pub multi_for: Option<usize>,
     /// 拘束一覧で指している拘束が参照する図形と点（毎フレーム作り直す）。
     pub highlight: Vec<(usize, Option<String>)>,
     pub canvas: CanvasState,
@@ -139,6 +142,8 @@ impl VectorMonApp {
             dirty: false,
             selected: None,
             selected2: None,
+            multi: Vec::new(),
+            multi_for: None,
             highlight: Vec::new(),
             canvas: CanvasState::default(),
             settings,
@@ -680,8 +685,35 @@ impl VectorMonApp {
         if open {
             self.open_dialog();
         }
-        if del && let Some(i) = self.selected {
-            self.delete_entity(i);
+        if del {
+            let sel = self.selection();
+            if sel.len() > 1 {
+                self.delete_entities(&sel);
+            } else if let Some(i) = self.selected {
+                self.delete_entity(i);
+            }
+        }
+        // 図形のコピー・切り取り・貼り付け（文字の入力中は欄のほうに任せる）
+        if !typing {
+            let (copy, cut, paste) = ctx.input(|i| {
+                let mut paste = None;
+                let (mut copy, mut cut) = (false, false);
+                for e in &i.events {
+                    match e {
+                        egui::Event::Copy => copy = true,
+                        egui::Event::Cut => cut = true,
+                        egui::Event::Paste(s) => paste = Some(s.clone()),
+                        _ => {}
+                    }
+                }
+                (copy, cut, paste)
+            });
+            if copy || cut {
+                self.copy_selected(ctx, cut);
+            }
+            if let Some(text) = paste {
+                self.paste_text(&text);
+            }
         }
         // 作図ツール・複製・矢印キー移動
         if !typing {
@@ -722,12 +754,17 @@ impl VectorMonApp {
             if dup {
                 self.duplicate_selected();
             }
-            if nudge != (0.0, 0.0) && let Some(i) = self.selected {
+            if nudge != (0.0, 0.0) && self.selected.is_some() {
                 let ev = self.ev.clone();
+                let sel = self.selection();
                 let mut res = vmon_core::edit::DragResult::default();
                 self.edit(Some("nudge"), |r| {
-                    res = vmon_core::edit::move_entity(r, &ev, i, vmon_core::geom::p(nudge.0, nudge.1), None);
+                    for &i in &sel {
+                        let one = vmon_core::edit::move_entity(r, &ev, i, vmon_core::geom::p(nudge.0, nudge.1), None);
+                        res.blocked.extend(one.blocked);
+                    }
                 });
+                res.blocked.dedup();
                 if !res.blocked.is_empty() {
                     self.set_status(false, format!("式で決まる軸は動かしません: {}", res.blocked.join(", ")));
                 }
@@ -742,13 +779,116 @@ impl VectorMonApp {
         }
     }
 
+    /// 選んでいる図形すべて（いま選んでいる図形が先頭、残りは番号順）。
+    pub fn selection(&self) -> Vec<usize> {
+        let Some(s) = self.selected else { return Vec::new() };
+        let mut v = vec![s];
+        if self.multi_for == Some(s) {
+            let n = self.recipe.entities.len();
+            let mut rest: Vec<usize> = self.multi.iter().copied().filter(|&i| i != s && i < n).collect();
+            rest.sort_unstable();
+            rest.dedup();
+            v.extend(rest);
+        }
+        v
+    }
+
+    /// 選択をまとめて決める（`primary` がインスペクタに出る図形。None なら `v` の先頭）。
+    pub fn set_selection(&mut self, v: &[usize], primary: Option<usize>) {
+        let p = primary.filter(|p| v.contains(p)).or_else(|| v.first().copied());
+        self.selected = p;
+        self.multi = v.iter().copied().filter(|i| Some(*i) != p).collect();
+        self.multi_for = p;
+    }
+
+    /// 図形を選択に足す・選択から外す（Shift+クリック）。
+    pub fn toggle_selected(&mut self, i: usize) {
+        let mut v = self.selection();
+        if let Some(k) = v.iter().position(|&j| j == i) {
+            v.remove(k);
+            let primary = if self.selected == Some(i) { None } else { self.selected };
+            self.set_selection(&v, primary);
+        } else {
+            v.push(i);
+            let primary = self.selected.or(Some(i));
+            self.set_selection(&v, primary);
+        }
+    }
+
     pub fn duplicate_selected(&mut self) {
+        let sel = self.selection();
+        if sel.len() > 1 {
+            let mut news = Vec::new();
+            self.edit(None, |r| news = vmon_core::edit::duplicate_entities(r, &sel, 1.0));
+            self.set_selection(&news, None);
+            self.set_status(true, format!("{} 個の図形を複製しました（数値の位置は 1 ずらし、式はそのまま）", news.len()));
+            return;
+        }
         let Some(i) = self.selected else { return };
         let mut j = i;
         self.edit(None, |r| j = vmon_core::edit::duplicate_entity(r, i, 1.0));
         self.selected = Some(j);
         let id = self.recipe.entities[j].id.clone();
         self.set_status(true, format!("「{id}」として複製しました（数値の位置は 1 ずらし、式はそのまま）"));
+    }
+
+    /// 選んでいる図形をクリップボードへ（使っているパラメータも一緒に）。`cut` なら削除もする。
+    pub fn copy_selected(&mut self, ctx: &egui::Context, cut: bool) {
+        let sel = self.selection();
+        if sel.is_empty() {
+            return;
+        }
+        ctx.copy_text(vmon_core::clip::copy_entities(&self.recipe, &sel));
+        if cut {
+            self.delete_entities(&sel);
+            self.set_status(true, format!("{} 個の図形を切り取りました（Ctrl+V で貼り付け）", sel.len()));
+        } else {
+            self.set_status(true, format!("{} 個の図形をコピーしました（Ctrl+V で貼り付け。ほかのアイコンにも貼れます）", sel.len()));
+        }
+    }
+
+    /// クリップボードの図形を貼り付ける（id が重なれば付け直し、位置を 1 ずらす）。
+    pub fn paste_text(&mut self, text: &str) {
+        let mut probe = self.recipe.clone();
+        match vmon_core::clip::paste_entities(&mut probe, text, 1.0) {
+            Ok(r) => {
+                self.edit(None, |cur| *cur = probe);
+                self.set_selection(&r.added, None);
+                let mut msg = format!("{} 個の図形を貼り付けました", r.added.len());
+                if r.renamed > 0 {
+                    msg.push_str(&format!("（id が重なった {} 個は付け直し、位置を 1 ずらしました）", r.renamed));
+                }
+                if !r.new_params.is_empty() {
+                    msg.push_str(&format!(" / パラメータを足しました: {}", r.new_params.iter().map(|n| format!("${n}")).collect::<Vec<_>>().join(", ")));
+                }
+                if !r.kept_params.is_empty() {
+                    msg.push_str(&format!(" / 同じ名前のパラメータはこのレシピの値を使います: {}", r.kept_params.iter().map(|n| format!("${n}")).collect::<Vec<_>>().join(", ")));
+                }
+                self.set_status(true, msg);
+            }
+            Err(e) => self.set_status(false, e),
+        }
+    }
+
+    /// 選んだ図形をまとめて削除する。
+    pub fn delete_entities(&mut self, sel: &[usize]) {
+        self.selected2 = None;
+        let mut v = sel.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        let refs: usize = v.iter().map(|&i| self.recipe.reference_count(&self.recipe.entities[i].id)).sum();
+        self.edit(None, |r| {
+            for &i in v.iter().rev() {
+                r.entities.remove(i);
+            }
+        });
+        self.set_selection(&[], None);
+        let n = v.len();
+        if refs > 0 {
+            self.set_status(false, format!("{n} 個の図形を削除しました。参照していた {refs} か所はエラー・未評価になります（元に戻すで復元できます）"));
+        } else {
+            self.set_status(true, format!("{n} 個の図形を削除しました"));
+        }
     }
 
     pub fn delete_entity(&mut self, i: usize) {

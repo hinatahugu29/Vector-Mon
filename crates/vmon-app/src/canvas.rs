@@ -3,7 +3,7 @@
 use eframe::egui::{
     self, Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
-use vmon_core::edit::{DragResult, Handle, STAR_INNER, STAR_SIDES, SnapKind, SnapTarget, drag_handle, drag_params, entity_from_drag, handles, hit_test, move_entity, snap, snap_targets};
+use vmon_core::edit::{DragResult, Handle, STAR_INNER, STAR_SIDES, SnapKind, SnapTarget, drag_handle, drag_params, entity_from_drag, handles, hit_test, move_entity, snap, snap_targets_except};
 use vmon_core::snap::{SnapScene, snap_scene};
 use vmon_core::geom::Geom;
 use vmon_core::geom::{Affine, P, lock_angle, p, round_radius, square_corner};
@@ -30,7 +30,13 @@ pub enum Drag {
         press: Pos2,
         moved: bool,
         last: DragResult,
+        /// 一緒に動かすほかの図形（まとめて選んでいるとき）。
+        group: Vec<usize>,
+        /// Shift で押した（動かさずに離したら選択に足す・外す）。
+        toggle: bool,
     },
+    /// 何もないところからの範囲選択（a → b、ワールド座標）。`add` なら今の選択に足す。
+    Marquee { a: P, b: P, add: bool },
     /// 作図ツールで新しい図形を描いている途中（a → b）。
     Create { kind: &'static str, a: P, b: P },
 }
@@ -289,9 +295,9 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
 
     // 作図補助線・選択の輪郭
     let tol = 0.5 / view.scale as f64;
-    let selected = app.selected;
+    let selection = app.selection();
     for item in &app.ev.scene {
-        let is_sel = Some(item.entity) == selected;
+        let is_sel = selection.contains(&item.entity);
         if !(item.construction && app.settings.show_construction) && !item.cutter && !is_sel {
             continue;
         }
@@ -353,7 +359,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     }
 
     // 代表点
-    let hs = selected.map(|s| handles(&app.recipe, &app.ev, s)).unwrap_or_default();
+    let hs = app.selected.map(|s| handles(&app.recipe, &app.ev, s)).unwrap_or_default();
     let hover = ui.input(|i| i.pointer.hover_pos()).filter(|h| rect.contains(*h));
     app.canvas.hover_world = hover.map(|h| view.to_world(h));
     let hovered_handle = hover.and_then(|hp| {
@@ -484,6 +490,12 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             painter.text(view.to_screen(w) + vec2(12.0, 12.0), egui::Align2::LEFT_TOP, hint, egui::FontId::proportional(12.0), ACCENT);
         }
     }
+    // 範囲選択の枠
+    if let Some(Drag::Marquee { a, b, .. }) = &app.canvas.drag {
+        let r = Rect::from_two_pos(view.to_screen(*a), view.to_screen(*b));
+        painter.rect_filled(r, 0.0, ACCENT.gamma_multiply(0.08));
+        painter.rect_stroke(r, 0.0, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+    }
     // 2 つ目の選択（関係を付ける相手）
     if let Some(j) = app.selected2 {
         let col = Color32::from_rgb(167, 139, 250);
@@ -559,9 +571,22 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         } else {
             let tol = 6.0 / view.scale as f64;
             let hit = hit_test(&app.ev, world, tol, app.settings.show_construction);
-            app.selected = hit;
-            app.selected2 = None;
+            let shift_key = ui.input(|i| i.modifiers.shift);
+            let sel = app.selection();
             if let Some(entity) = hit {
+                // Shift: 動かさずに離したら選択に足す・外す（動かしたら式のパラメータ調整）
+                // まとめて選んでいる図形を押したら、まとめて動かす
+                let group = if !shift_key && sel.len() > 1 && sel.contains(&entity) {
+                    sel.iter().copied().filter(|&j| j != entity).collect()
+                } else {
+                    if !shift_key {
+                        app.selected = Some(entity);
+                    }
+                    Vec::new()
+                };
+                if !shift_key {
+                    app.selected2 = None;
+                }
                 app.canvas.drag = Some(Drag::Body {
                     entity,
                     start_world: world,
@@ -570,7 +595,15 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                     press: hp,
                     moved: false,
                     last: DragResult::default(),
+                    group,
+                    toggle: shift_key,
                 });
+            } else {
+                if !shift_key {
+                    app.selected = None;
+                    app.selected2 = None;
+                }
+                app.canvas.drag = Some(Drag::Marquee { a: world, b: world, add: shift_key });
             }
         }
     }
@@ -685,7 +718,11 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                     }
                     None
                 }
-                Drag::Body { entity, start_world, start, start_ev, press, moved, last } => {
+                Drag::Marquee { b, .. } => {
+                    *b = world;
+                    None
+                }
+                Drag::Body { entity, start_world, start, start_ev, press, moved, last, group, .. } => {
                     *moved |= press.distance(pos) > 2.0;
                     if !*moved {
                         None
@@ -703,7 +740,15 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                         if osnap && let Some(Ok(ee)) = start_ev.entities.get(*entity) {
                             // 図形の点（端・角・中心）のどれかが、ほかの図形の点に乗るよう動きを直す
                             let pts: Vec<P> = vmon_core::edit::entity_points(start, start_ev, *entity, &ee.geom).into_iter().map(|(_, q)| q).collect();
-                            let targets = snap_targets(start, start_ev, Some(*entity), show_c);
+                            let mut pts = pts;
+                            for &j in group.iter() {
+                                if let Some(Ok(ej)) = start_ev.entities.get(j) {
+                                    pts.extend(vmon_core::edit::entity_points(start, start_ev, j, &ej.geom).into_iter().map(|(_, q)| q));
+                                }
+                            }
+                            let mut except = group.clone();
+                            except.push(*entity);
+                            let targets = snap_targets_except(start, start_ev, &except, show_c);
                             let (nd, hit) = vmon_core::edit::snap_offset(&pts, d, &targets, stol);
                             if hit.is_some() {
                                 d = match guide {
@@ -719,8 +764,16 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                                 let to = p(h0.pos.x + d.x, h0.pos.y + d.y);
                                 by_params(&mut r, start, *entity, &h0.name, to, last);
                             }
-                        } else {
+                        } else if group.is_empty() {
                             *last = move_entity(&mut r, start_ev, *entity, d, step);
+                        } else {
+                            // まとめて動かす: 押した図形のスナップした動きを、ほかの図形にもそのまま使う
+                            let dd = vmon_core::edit::snapped_delta(start, start_ev, *entity, d, step);
+                            *last = move_entity(&mut r, start_ev, *entity, dd, None);
+                            for &j in group.iter() {
+                                let one = move_entity(&mut r, start_ev, j, dd, None);
+                                last.blocked.extend(one.blocked);
+                            }
                         }
                         Some(r)
                     }
@@ -742,7 +795,37 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     } else if let Some(drag) = app.canvas.drag.take() {
         let (entity, last, moved) = match drag {
             Drag::Handle { handle, last, moved, .. } => (handle.entity, last, moved),
-            Drag::Body { entity, last, moved, .. } => (entity, last, moved),
+            Drag::Marquee { a, b, add } => {
+                // 小さすぎる（クリックだけ）なら、押したときに選択を外したまま
+                if view.to_screen(a).distance(view.to_screen(b)) > 3.0 {
+                    let found = entities_in_rect(&app.ev, a, b, app.settings.show_construction);
+                    let mut v = if add { app.selection() } else { Vec::new() };
+                    for i in found {
+                        if !v.contains(&i) {
+                            v.push(i);
+                        }
+                    }
+                    let primary = app.selected;
+                    app.set_selection(&v, primary);
+                    if v.len() > 1 {
+                        app.set_status(true, format!("{} 個の図形を選びました（ドラッグでまとめて移動、Delete で削除、Ctrl+D で複製、Ctrl+C でコピー）", v.len()));
+                    }
+                }
+                return;
+            }
+            Drag::Body { entity, last, moved, group, toggle, .. } => {
+                if !moved {
+                    if toggle {
+                        app.toggle_selected(entity);
+                    } else if !group.is_empty() {
+                        // まとめて選んでいる中の 1 つをクリックだけしたら、それだけを選ぶ
+                        app.set_selection(&[entity], None);
+                    }
+                } else if toggle && !app.selection().contains(&entity) {
+                    app.selected = Some(entity);
+                }
+                (entity, last, moved)
+            }
             Drag::Create { kind, a, b } => {
                 let id = app.recipe.fresh_id(kind);
                 match entity_from_drag(kind, id.clone(), a, b) {
@@ -828,6 +911,25 @@ const POLYGON_SIDES: usize = 6;
 
 /// 作図の点: 吸着先が近ければそこ、なければグリッド。`lock_from` があれば、その点から縦・横・45° に固定する
 /// （吸着先は固定した線に下ろした点になる）。
+/// 範囲（a, b の矩形）にすっかり入る図形（複製や、表示していない補助線は除く）。
+fn entities_in_rect(ev: &Evaluation, a: P, b: P, show_construction: bool) -> Vec<usize> {
+    let (x0, x1, y0, y1) = (a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y));
+    let mut inside: Vec<(usize, bool)> = Vec::new();
+    for item in ev.scene.iter().filter(|s| !s.copy && (!s.construction || show_construction)) {
+        let ok = item.geom.flatten(0.05).iter().flat_map(|(pts, _)| pts.iter()).all(|q| {
+            let q = item.transform.apply(*q);
+            (x0..=x1).contains(&q.x) && (y0..=y1).contains(&q.y)
+        });
+        match inside.iter_mut().find(|(e, _)| *e == item.entity) {
+            Some(slot) => slot.1 &= ok,
+            None => inside.push((item.entity, ok)),
+        }
+    }
+    let mut v: Vec<usize> = inside.into_iter().filter(|(_, ok)| *ok).map(|(e, _)| e).collect();
+    v.sort_unstable();
+    v
+}
+
 /// `lock_from` があるとき（Ctrl の固定中）は、線の上への吸着は使わない（固定した線に下ろすと線から外れるため）。
 fn place_point(world: P, grid: Option<f64>, targets: &SnapScene, tol: f64, lock_from: Option<P>) -> (P, Option<SnapTarget>) {
     let hit = targets.find(world, tol).filter(|t| lock_from.is_none() || t.kind != SnapKind::OnCurve);
@@ -1044,6 +1146,56 @@ mod tests {
         drag(&mut app, p(20.0, 12.0), p(21.0, 4.0), true);
         let l = &app.recipe.entities[0];
         assert_eq!((lit(&l.x2), lit(&l.y2)), (20.0, 4.0));
+    }
+
+    #[test]
+    fn marquee_shift_click_and_group_move() {
+        let shapes = r#"{ "id": "a", "type": "circle", "cx": 6, "cy": 6, "r": 2 },
+                        { "id": "b", "type": "rect", "x": 10, "y": 4, "w": 4, "h": 4 },
+                        { "id": "c", "type": "ellipse", "cx": 18, "cy": 18, "rx": 3, "ry": 2 }"#;
+        let mut app = app_with(shapes);
+        // 範囲選択: a と b がすっかり入る（c は入らない）
+        drag(&mut app, p(1.0, 1.0), p(15.0, 10.0), false);
+        assert_eq!(app.selection(), vec![0, 1]);
+        // Shift+クリックで c を足し、もう一度で外す
+        let shift = egui::Modifiers { shift: true, ..Default::default() };
+        drag_with(&mut app, p(21.0, 18.0), p(21.0, 18.0), shift);
+        assert_eq!(app.selection(), vec![0, 1, 2]);
+        drag_with(&mut app, p(21.0, 18.0), p(21.0, 18.0), shift);
+        assert_eq!(app.selection(), vec![0, 1]);
+        // まとめて動かす（押した b の動きを a にもそのまま）
+        drag(&mut app, p(14.0, 6.0), p(16.0, 9.0), false);
+        let (a, b) = (&app.recipe.entities[0], &app.recipe.entities[1]);
+        assert_eq!((lit(&a.cx), lit(&a.cy)), (8.0, 9.0));
+        assert_eq!((lit(&b.x), lit(&b.y)), (12.0, 7.0));
+        assert_eq!(app.selection(), vec![0, 1], "動かしたあとも選択はそのまま");
+        // 選んでいる中の 1 つをクリックだけすると、それだけになる
+        drag(&mut app, p(8.0, 11.0), p(8.0, 11.0), false);
+        assert_eq!(app.selection(), vec![0]);
+        // 何もないところをクリックすると選択が外れる
+        drag(&mut app, p(1.0, 22.0), p(1.0, 22.0), false);
+        assert!(app.selection().is_empty());
+    }
+
+    #[test]
+    fn copy_paste_and_delete_several() {
+        let mut app = app_with(
+            r#"{ "id": "a", "type": "circle", "cx": 6, "cy": 6, "r": 2 },
+               { "id": "b", "type": "rect", "x": 10, "y": 4, "w": 4, "h": 4 }"#,
+        );
+        app.set_selection(&[0, 1], None);
+        let text = vmon_core::clip::copy_entities(&app.recipe, &app.selection());
+        app.paste_text(&text);
+        assert_eq!(app.recipe.entities.len(), 4);
+        assert_eq!(app.selection(), vec![2, 3], "貼り付けた図形を選ぶ");
+        assert_eq!(lit(&app.recipe.entities[2].cx), 7.0, "1 ずらす");
+        app.delete_entities(&app.selection());
+        assert_eq!(app.recipe.entities.len(), 2);
+        assert!(app.selection().is_empty());
+        // 図形でない文字を貼っても何も変えない
+        app.paste_text("hello");
+        assert_eq!(app.recipe.entities.len(), 2);
+        assert!(!app.status.as_ref().unwrap().0);
     }
 
     #[test]

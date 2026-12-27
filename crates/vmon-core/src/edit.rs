@@ -409,7 +409,7 @@ pub fn position_keys(recipe: &Recipe, entity: usize) -> Vec<(String, bool)> {
             ("y2".into(), false),
         ],
         "rect" => vec![("x".into(), true), ("y".into(), false)],
-        "circle" | "arc" => vec![("cx".into(), true), ("cy".into(), false)],
+        "circle" | "arc" | "ellipse" | "polygon" => vec![("cx".into(), true), ("cy".into(), false)],
         "polyline" => {
             let n = e.points.as_ref().map_or(0, Vec::len);
             (0..n)
@@ -443,6 +443,21 @@ pub fn move_entity(
         }
     }
     res
+}
+
+/// `move_entity` で図形がどれだけ動くか（位置の基準の点をスナップに乗せた動き）。
+/// まとめて動かすときは、先頭の図形のこの動きをほかの図形にもそのまま使う（並びを崩さないため）。
+pub fn snapped_delta(recipe: &Recipe, start_eval: &Evaluation, entity: usize, delta: P, step: Option<f64>) -> P {
+    let Some(Ok(ee)) = start_eval.entities.get(entity) else {
+        return delta;
+    };
+    let keys = position_keys(recipe, entity);
+    let ref_x = keys.iter().find(|(_, is_x)| *is_x).and_then(|(k, _)| ee.value(k));
+    let ref_y = keys.iter().find(|(_, is_x)| !*is_x).and_then(|(k, _)| ee.value(k));
+    p(
+        ref_x.map_or(delta.x, |r| snap(r + delta.x, step) - r),
+        ref_y.map_or(delta.y, |r| snap(r + delta.y, step) - r),
+    )
 }
 
 /// 式を、今の評価値の数値に置き換える（明示操作）。置き換えたら true。
@@ -855,6 +870,24 @@ pub fn entity_points(recipe: &Recipe, ev: &Evaluation, entity: usize, geom: &Geo
     v
 }
 
+/// 図形をまとめて複製し、末尾に足す（新しい id、数値の位置は `offset` だけずらす）。足した番号を返す。
+pub fn duplicate_entities(recipe: &mut Recipe, entities: &[usize], offset: f64) -> Vec<usize> {
+    let mut out = Vec::new();
+    for &i in entities {
+        let Some(mut e) = recipe.entities.get(i).cloned() else { continue };
+        let base = format!("{}_", e.id.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_'));
+        e.id = recipe.fresh_id(&base);
+        for (k, _) in position_keys(recipe, i) {
+            if let Some(Num::Lit(v)) = e.field(&k).cloned() {
+                e.set_field(&k, Num::lit(v + offset));
+            }
+        }
+        recipe.entities.push(e);
+        out.push(recipe.entities.len() - 1);
+    }
+    out
+}
+
 /// 吸着先（ほかの図形の点、交点、線の上）。点の一覧は [`snap_targets`]、交点・線の上も含めた探し方は [`crate::snap`]。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SnapTarget {
@@ -879,9 +912,14 @@ pub enum SnapKind {
 /// 吸着先の一覧。`exclude` の図形（動かしている図形）の点は含めない。
 /// モディファイアの複製（ミラー・回転配列）の点も、見えている位置で含める。
 pub fn snap_targets(recipe: &Recipe, ev: &Evaluation, exclude: Option<usize>, include_construction: bool) -> Vec<SnapTarget> {
+    snap_targets_except(recipe, ev, exclude.as_slice(), include_construction)
+}
+
+/// [`snap_targets`] の、除く図形を複数にしたもの（まとめて動かしているとき）。
+pub fn snap_targets_except(recipe: &Recipe, ev: &Evaluation, exclude: &[usize], include_construction: bool) -> Vec<SnapTarget> {
     let mut v = Vec::new();
     for item in &ev.scene {
-        if Some(item.entity) == exclude || (item.construction && !include_construction) {
+        if exclude.contains(&item.entity) || (item.construction && !include_construction) {
             continue;
         }
         let id = recipe.entities.get(item.entity).map(|e| e.id.as_str()).unwrap_or("?");

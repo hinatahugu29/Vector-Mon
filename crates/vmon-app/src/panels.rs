@@ -168,6 +168,7 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
 
     section(ui, "図形");
     let mut action: Option<(&str, usize)> = None;
+    let sel = app.selection();
     for (i, e) in app.recipe.entities.iter().enumerate() {
         let err = matches!(app.ev.entities.get(i), Some(Err(_)));
         let mut text = RichText::new(format!(
@@ -181,8 +182,13 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
             text = text.color(COLOR_BAD);
         }
         ui.horizontal(|ui| {
-            if ui.selectable_label(app.selected == Some(i), text).clicked() {
-                app.selected = Some(i);
+            let r = ui.selectable_label(sel.contains(&i), text).on_hover_text("Shift+クリックで選択に足す・外す");
+            if r.clicked() {
+                if ui.input(|inp| inp.modifiers.shift) {
+                    action = Some(("toggle", i));
+                } else {
+                    app.selected = Some(i);
+                }
                 app.selected2 = None;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -199,6 +205,7 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
         });
     }
     match action {
+        Some(("toggle", i)) => app.toggle_selected(i),
         Some(("del", i)) => app.delete_entity(i),
         Some(("up", i)) if i > 0 => {
             app.edit(None, |r| r.entities.swap(i, i - 1));

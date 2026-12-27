@@ -468,3 +468,60 @@ fn snapping_to_intersections_and_onto_lines() {
     let s3 = snap_scene(&r, &ev, None, true, false);
     assert!(s3.find(p(4.0, 10.3), 0.5).is_none());
 }
+
+#[test]
+fn copy_and_paste_entities_with_their_parameters() {
+    use vmon_core::clip::{copy_entities, paste_entities};
+    let src = Recipe::from_json_str(
+        r#"{ "format": "vector-mon/recipe", "version": 1, "canvas": { "width": 24, "height": 24 },
+             "parameters": { "rad": 3, "gap": "$rad * 2", "unused": 5 },
+             "entities": [
+               { "id": "a", "type": "circle", "cx": 6, "cy": 6, "r": "$rad" },
+               { "id": "b", "type": "circle", "cx": "@a.cx + $gap", "cy": 6, "r": 1 },
+               { "id": "c", "type": "rect", "x": 1, "y": 1, "w": 2, "h": 2 } ] }"#,
+    )
+    .unwrap();
+    let text = copy_entities(&src, &[0, 1]);
+    // 別のレシピへ: パラメータ rad と、rad に依存する gap も一緒に入る（unused は入らない）
+    let mut other = recipe(r#"{ "id": "x", "type": "line", "x1": 0, "y1": 0, "x2": 1, "y2": 1 }"#);
+    let res = paste_entities(&mut other, &text, 1.0).unwrap();
+    assert_eq!(res.added, vec![1, 2]);
+    assert_eq!(res.renamed, 0);
+    let mut names = res.new_params.clone();
+    names.sort();
+    assert_eq!(names, vec!["gap".to_string(), "rad".to_string()]);
+    let ev = evaluate(&other);
+    assert_eq!(ev.error_count(), 0, "{:?}", ev.entities);
+    assert_eq!(other.entities[1].cx, Some(Num::Lit(6.0)), "重ならなければずらさない");
+    // 同じレシピへ: id が重なるので付け直し、`@a.` の参照も新しい id に。数値の位置は 1 ずらす
+    let mut same = src.clone();
+    let res = paste_entities(&mut same, &text, 1.0).unwrap();
+    assert_eq!(res.renamed, 2);
+    assert_eq!(res.kept_params.len(), 2);
+    let (na, nb) = (&same.entities[3], &same.entities[4]);
+    assert!(na.id != "a" && nb.id != "b", "{} {}", na.id, nb.id);
+    assert_eq!(nb.cx, Some(Num::Expr(format!("@{}.cx + $gap", na.id))));
+    assert_eq!(na.cx, Some(Num::Lit(7.0)));
+    assert_eq!(evaluate(&same).error_count(), 0);
+    // 図形 1 つの JSON も読む。図形でないものは断る
+    let mut r = recipe("");
+    assert_eq!(paste_entities(&mut r, r#"{ "id": "q", "type": "ellipse", "cx": 5, "cy": 5, "rx": 2, "ry": 1 }"#, 1.0).unwrap().added, vec![0]);
+    assert!(paste_entities(&mut r, "hello", 1.0).is_err());
+    assert!(paste_entities(&mut r, r#"{ "id": "z", "type": "blob" }"#, 1.0).is_err());
+}
+
+#[test]
+fn ellipses_and_polygons_move_and_duplicate_with_offset() {
+    use vmon_core::edit::{duplicate_entities, move_entity};
+    let mut r = recipe(r#"{ "id": "e", "type": "ellipse", "cx": 6, "cy": 6, "rx": 3, "ry": 2 },
+                          { "id": "g", "type": "polygon", "cx": 16, "cy": 16, "r": 4, "sides": 6 }"#);
+    let ev = evaluate(&r);
+    move_entity(&mut r, &ev, 0, p(2.0, 1.0), Some(0.5));
+    move_entity(&mut r, &ev, 1, p(-1.0, -1.0), Some(0.5));
+    assert_eq!((r.entities[0].cx.clone(), r.entities[0].cy.clone()), (Some(Num::Lit(8.0)), Some(Num::Lit(7.0))));
+    assert_eq!((r.entities[1].cx.clone(), r.entities[1].cy.clone()), (Some(Num::Lit(15.0)), Some(Num::Lit(15.0))));
+    let news = duplicate_entities(&mut r, &[0, 1], 1.0);
+    assert_eq!(news, vec![2, 3]);
+    assert_eq!(r.entities[3].cx, Some(Num::Lit(16.0)));
+    assert_ne!(r.entities[2].id, "e");
+}

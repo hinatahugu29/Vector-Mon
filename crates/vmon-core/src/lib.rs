@@ -5,6 +5,7 @@
 
 pub mod ai;
 pub mod bake;
+pub mod clip;
 pub mod color;
 pub mod constraints;
 pub mod edit;
