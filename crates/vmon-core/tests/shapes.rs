@@ -757,6 +757,9 @@ fn trimming_closed_shapes_and_paths() {
     // パス: 左右対称の葉の半分 → 2 つ目の節点まで
     let (a, b) = ends(&geom(&r, 5));
     assert!(near(a, p(6.0, 18.0)) && near(b, p(18.0, 6.0)), "{a:?} {b:?}");
+    // パスのトリムもインスペクタの項目に並び、動かしても変わらない
+    assert!(r.entities[5].field_keys().contains(&"trim_end".to_string()));
+    assert!(vmon_core::edit::position_keys(&r, 5).iter().all(|(k, _)| k.starts_with("paths.")));
     // 名前付きの点は元の形のまま
     assert_eq!(geom(&r, 1).point("br"), Some(p(12.0, 12.0)));
     // SVG は開いた線

@@ -509,6 +509,12 @@ impl Entity {
                     }
                 }
             }
+            // パスも、書かれている追加の寸法（トリム）は並べる
+            for (k, _, _) in Self::optional_schema(&self.kind) {
+                if self.field(k).is_some() {
+                    v.push(k.to_string());
+                }
+            }
             return v;
         }
         let mut v: Vec<String> = if self.kind == "polyline" {

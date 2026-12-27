@@ -500,7 +500,7 @@ pub fn position_keys(recipe: &Recipe, entity: usize) -> Vec<(String, bool)> {
                 .collect()
         }
         // パス: 節点と取っ手のすべて（最初の節点が基準点）
-        "path" => e.field_keys().into_iter().map(|k| {
+        "path" => e.field_keys().into_iter().filter(|k| k.starts_with("paths.")).map(|k| {
             let is_x = k.ends_with(".x") || k.ends_with(".ix") || k.ends_with(".ox");
             (k, is_x)
         }).collect(),
