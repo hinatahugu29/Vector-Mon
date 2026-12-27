@@ -58,6 +58,10 @@ fn drag_with(app: &mut VectorMonApp, a: P, b: P, mods: egui::Modifiers) {
 
 /// 速いクリック: 押すと離すが同じ一コマに入る（`moved_first` なら、その前のコマでカーソルを動かしておく）。
 fn quick_click(app: &mut VectorMonApp, a: P, moved_first: bool) {
+    quick_click_with(app, a, moved_first, Default::default());
+}
+
+fn quick_click_with(app: &mut VectorMonApp, a: P, moved_first: bool, mods: egui::Modifiers) {
     let ctx = egui::Context::default();
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
     let mut area = Rect::NOTHING;
@@ -72,10 +76,13 @@ fn quick_click(app: &mut VectorMonApp, a: P, moved_first: bool) {
                 if !moved_first {
                     ev.push(egui::Event::PointerMoved(sa));
                 }
-                ev.push(egui::Event::PointerButton { pos: sa, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
-                ev.push(egui::Event::PointerButton { pos: sa, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
+                ev.push(egui::Event::PointerButton { pos: sa, button: PointerButton::Primary, pressed: true, modifiers: mods });
+                ev.push(egui::Event::PointerButton { pos: sa, button: PointerButton::Primary, pressed: false, modifiers: mods });
             }
             _ => {}
+        }
+        if frame >= 1 {
+            input.events.insert(0, egui::Event::ModifiersChanged(mods));
         }
         let mut out = ctx.run_ui(input, |ui| {
             area = ui.available_rect_before_wrap();
@@ -672,4 +679,59 @@ fn adding_a_cut_fills_both_fields_from_the_selection() {
     app.set_selection(&[0, 1], None);
     app.add_modifier("mirror");
     assert_eq!(app.recipe.modifiers[2].entities, ["body", "tab"]);
+}
+
+#[test]
+fn unticking_cut_all_before_writes_out_the_targets() {
+    let mut app = app_with(
+        r#"{ "id": "body", "type": "rect", "x": 2, "y": 2, "w": 20, "h": 20 },
+           { "id": "badge", "type": "circle", "cx": 18, "cy": 6, "r": 3 }"#,
+    );
+    app.set_selection(&[1], None);
+    app.add_modifier("subtract");
+    // 外すと、今切っている図形を書き出す
+    app.set_cut_all_before(0, false);
+    assert_eq!(app.recipe.modifiers[0].entities, ["body"]);
+    app.set_cut_all_before(0, true);
+    assert!(app.recipe.modifiers[0].entities.is_empty());
+    // 型がいちばん下で切る相手がないとき: 選んでいる図形（型を除く）を入れる
+    app.edit(None, |r| r.modifiers[0].cutters = vec!["body".into()]);
+    assert!(app.cut_targets(0).is_empty());
+    app.set_selection(&[0, 1], None);
+    app.set_cut_all_before(0, false);
+    assert_eq!(app.recipe.modifiers[0].entities, ["badge"]);
+    // 選んでいる図形もなければ外さない（空のままだと「前の全部」の意味に戻るため）
+    app.set_cut_all_before(0, true);
+    app.selected = None;
+    app.set_cut_all_before(0, false);
+    assert!(app.recipe.modifiers[0].entities.is_empty());
+    assert!(matches!(&app.status, Some((false, ..))));
+}
+
+#[test]
+fn shift_click_adds_to_a_selected_cutter() {
+    let mut app = app_with(
+        r#"{ "id": "body", "type": "rect", "x": 2, "y": 8, "w": 20, "h": 14 },
+           { "id": "tab", "type": "rect", "x": 4, "y": 2, "w": 8, "h": 4 }"#,
+    );
+    app.edit(None, |r| r.modifiers.push(vmon_core::recipe::Modifier { kind: "subtract".into(), cutters: vec!["body".into()], ..Default::default() }));
+    app.set_selection(&[0], None);
+    let shift = egui::Modifiers { shift: true, ..Default::default() };
+    drag_with(&mut app, p(8.0, 2.0), p(8.0, 2.0), shift);
+    assert_eq!(app.selection(), [0, 1], "selected {:?} multi {:?}", app.selected, app.multi);
+}
+
+#[test]
+fn quick_shift_click_adds_to_a_selected_cutter() {
+    let mut app = app_with(
+        r#"{ "id": "body", "type": "rect", "x": 2, "y": 8, "w": 20, "h": 14 },
+           { "id": "tab", "type": "rect", "x": 4, "y": 2, "w": 8, "h": 4 }"#,
+    );
+    app.edit(None, |r| r.modifiers.push(vmon_core::recipe::Modifier { kind: "subtract".into(), cutters: vec!["body".into()], ..Default::default() }));
+    let shift = egui::Modifiers { shift: true, ..Default::default() };
+    for moved_first in [false, true] {
+        app.set_selection(&[0], None);
+        quick_click_with(&mut app, p(8.0, 2.0), moved_first, shift);
+        assert_eq!(app.selection(), [0, 1], "moved_first {moved_first}: selected {:?} multi {:?}", app.selected, app.multi);
+    }
 }

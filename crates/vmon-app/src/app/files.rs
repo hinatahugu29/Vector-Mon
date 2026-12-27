@@ -296,6 +296,44 @@ impl VectorMonApp {
         self.set_status(true, msg);
     }
 
+    /// 切り抜き `mi` の「型より前の全部を切る」を付ける・外す。
+    /// 外すときは、今切られている図形を書き出して始める。切っている図形がなければ、選んでいる図形（型を除く）を入れる。
+    /// どちらもなければ外さずに、どうすればよいかを知らせる（entities が空のままだと「前の全部」の意味に戻るため）。
+    pub fn set_cut_all_before(&mut self, mi: usize, on: bool) {
+        let Some(m) = self.recipe.modifiers.get(mi) else { return };
+        if on {
+            self.edit(None, |r| r.modifiers[mi].entities.clear());
+            return;
+        }
+        let cutters = m.cutters.clone();
+        let mut ids = self.cut_targets(mi);
+        if ids.is_empty() {
+            ids = self
+                .selection()
+                .into_iter()
+                .filter_map(|i| self.recipe.entities.get(i))
+                .map(|e| e.id.clone())
+                .filter(|id| !cutters.contains(id))
+                .collect();
+        }
+        if ids.is_empty() {
+            self.set_status(false, "切られる図形がまだないので外せません。切りたい図形を選んでから外すか、欄の「選択を入れる」を使ってください");
+            return;
+        }
+        let n = ids.len();
+        self.edit(None, |r| r.modifiers[mi].entities = ids);
+        self.set_status(true, format!("切られる図形を {n} 個書き出しました（欄で足し引きできます）"));
+    }
+
+    /// 切り抜き `mi` が今切っている図形の id（描く図形の並び順。複製は元の図形で数える）。
+    pub fn cut_targets(&self, mi: usize) -> Vec<String> {
+        let Some(ci) = self.ev.cuts.iter().position(|c| c.modifier == mi) else { return Vec::new() };
+        let mut idx: Vec<usize> = self.ev.scene.iter().filter(|it| !it.copy && it.cuts.iter().any(|r| r.cut == ci)).map(|it| it.entity).collect();
+        idx.sort_unstable();
+        idx.dedup();
+        idx.into_iter().filter_map(|i| self.recipe.entities.get(i)).map(|e| e.id.clone()).collect()
+    }
+
     pub fn copy_outline_svg(&mut self, ctx: &egui::Context) {
         ctx.copy_text(vmon_core::outline::to_outline_svg(&self.ev, &self.recipe.name, vmon_core::outline::DEFAULT_TOL));
         self.set_status(true, "輪郭 SVG（1 本のパス）をクリップボードへコピーしました");

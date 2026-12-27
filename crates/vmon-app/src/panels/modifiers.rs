@@ -26,15 +26,6 @@ pub(super) fn parse_ids(s: &str) -> Vec<String> {
 }
 
 /// モディファイア（ミラー・回転配列・引き算・交差）の一覧と編集。
-/// その切り抜きが今切っている図形の id（描く図形の並び順。複製は元の図形で数える）。
-fn cut_targets(app: &VectorMonApp, mi: usize) -> Vec<String> {
-    let Some(ci) = app.ev.cuts.iter().position(|c| c.modifier == mi) else { return Vec::new() };
-    let mut idx: Vec<usize> = app.ev.scene.iter().filter(|it| !it.copy && it.cuts.iter().any(|r| r.cut == ci)).map(|it| it.entity).collect();
-    idx.sort_unstable();
-    idx.dedup();
-    idx.into_iter().filter_map(|i| app.recipe.entities.get(i)).map(|e| e.id.clone()).collect()
-}
-
 pub(super) fn modifiers_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     section(ui, "モディファイア");
     if app.recipe.modifiers.is_empty() {
@@ -87,9 +78,7 @@ pub(super) fn modifiers_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                 .on_hover_text("切られる図形を書かず、型の図形より前に並ぶ図形すべてを切ります（補助線と型の図形は切りません。型より後に足した図形は切られません）")
                 .changed()
             {
-                // 外すときは、今切られている図形を書き出して始める
-                let ids: Vec<String> = if all_before { Vec::new() } else { cut_targets(app, mi) };
-                app.edit(None, |r| r.modifiers[mi].entities = ids);
+                app.set_cut_all_before(mi, all_before);
             }
         }
         let numrow = |app: &mut VectorMonApp, ui: &mut egui::Ui, label: &str, key: &str, cur: Option<Num>, def: &str, set: fn(&mut Modifier, Option<Num>)| {
