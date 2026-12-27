@@ -18,6 +18,11 @@ const MAX_PNG: u64 = 1024;
 
 fn tools() -> Value {
     let recipe = json!({ "type": "string", "description": "レシピ JSON（format: vector-mon/recipe）。```json の囲みがあってもよい" });
+    let params = json!({
+        "type": "object",
+        "additionalProperties": { "type": "number" },
+        "description": "パラメータの値をこの呼び出しだけ変える（例 {\"padding\": 3}）。範囲の端での見た目を確かめる用。レシピの min・max の外でもよい"
+    });
     json!([
         {
             "name": "recipe_guide",
@@ -27,7 +32,7 @@ fn tools() -> Value {
         {
             "name": "check_recipe",
             "description": "レシピを評価し、エラー・拘束の状態・画素の揃い・見た目の点検（線幅込みのはみ出し・くっつき・浮きなど）・パラメータの範囲の両端での崩れ・色の注意を返す",
-            "inputSchema": { "type": "object", "properties": { "recipe": recipe }, "required": ["recipe"] }
+            "inputSchema": { "type": "object", "properties": { "recipe": recipe, "parameters": params }, "required": ["recipe"] }
         },
         {
             "name": "render_png",
@@ -36,6 +41,7 @@ fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "recipe": recipe,
+                    "parameters": params,
                     "size": { "type": "integer", "description": "長辺のピクセル数（既定 256、最大 1024）" },
                     "foreground": { "type": "string", "description": "currentColor の色 #rrggbb（既定 #111827）" }
                 },
@@ -45,7 +51,7 @@ fn tools() -> Value {
         {
             "name": "render_svg",
             "description": "レシピを SVG の文字列にして返す",
-            "inputSchema": { "type": "object", "properties": { "recipe": recipe }, "required": ["recipe"] }
+            "inputSchema": { "type": "object", "properties": { "recipe": recipe, "parameters": params }, "required": ["recipe"] }
         },
         {
             "name": "fix_request",
@@ -84,16 +90,40 @@ fn recipe_arg(args: &Value) -> Result<Recipe, String> {
     Recipe::from_ai_text(s)
 }
 
+/// recipe に、あれば parameters（名前 → 数値）を当てたもの。2 つ目は当てた値の説明（なければ空）。
+fn recipe_with_params(args: &Value) -> Result<(Recipe, String), String> {
+    let mut r = recipe_arg(args)?;
+    let Some(ps) = args.get("parameters") else { return Ok((r, String::new())) };
+    let ps = ps.as_object().ok_or("parameters は {\"名前\": 数値} の形です")?;
+    let mut done = Vec::new();
+    for (name, v) in ps {
+        let v = v.as_f64().ok_or(format!("parameters の {name} は数値にしてください"))?;
+        let names: Vec<String> = r.parameters.0.iter().map(|p| p.name.clone()).collect();
+        let p = r.parameters.0.iter_mut().find(|p| p.name == *name).ok_or_else(|| {
+            format!("パラメータ {name} はレシピにありません（あるもの: {}）", if names.is_empty() { "なし".to_string() } else { names.join(", ") })
+        })?;
+        let out = match (p.min, p.max) {
+            (Some(lo), _) if v < lo => format!("（min {} より小さい）", vmon_core::recipe::fmt_num(lo)),
+            (_, Some(hi)) if v > hi => format!("（max {} より大きい）", vmon_core::recipe::fmt_num(hi)),
+            _ => String::new(),
+        };
+        p.value = vmon_core::recipe::Num::Lit(v);
+        done.push(format!("${name} = {}{out}", vmon_core::recipe::fmt_num(v)));
+    }
+    let note = if done.is_empty() { String::new() } else { format!("パラメータをこの呼び出しだけ変えて評価: {}\n", done.join("、")) };
+    Ok((r, note))
+}
+
 /// ツールを 1 つ呼ぶ。Ok は結果の content、Err は isError の文。
 fn call_tool(name: &str, args: &Value) -> Result<Vec<Value>, String> {
     match name {
         "recipe_guide" => Ok(vec![text(crate::GUIDE)]),
         "check_recipe" => {
-            let r = recipe_arg(args)?;
-            Ok(vec![text(crate::report_text(&r).0)])
+            let (r, note) = recipe_with_params(args)?;
+            Ok(vec![text(note + &crate::report_text(&r).0)])
         }
         "render_png" => {
-            let r = recipe_arg(args)?;
+            let (r, note) = recipe_with_params(args)?;
             let size = args.get("size").and_then(Value::as_u64).unwrap_or(256).clamp(16, MAX_PNG) as u32;
             let fg = match args.get("foreground").and_then(Value::as_str) {
                 Some(h) => vmon_core::eval::parse_hex(h).ok_or("foreground は #rrggbb です")?,
@@ -101,10 +131,10 @@ fn call_tool(name: &str, args: &Value) -> Result<Vec<Value>, String> {
             };
             let ev = evaluate(&r);
             let bytes = png_bytes(&ev, size, &RenderOptions::from_eval(&ev, fg))?;
-            Ok(vec![json!({ "type": "image", "data": base64(&bytes), "mimeType": "image/png" }), text(crate::report_text(&r).0)])
+            Ok(vec![json!({ "type": "image", "data": base64(&bytes), "mimeType": "image/png" }), text(note + &crate::report_text(&r).0)])
         }
         "render_svg" => {
-            let r = recipe_arg(args)?;
+            let (r, _) = recipe_with_params(args)?;
             Ok(vec![text(vmon_core::svg::to_svg(&evaluate(&r), &r.name))])
         }
         "fix_request" => {
@@ -228,5 +258,22 @@ mod tests {
         assert_eq!(r["isError"], true);
         assert_eq!(call("check_recipe", json!({}))["isError"], true);
         assert_eq!(call("nope", json!({}))["isError"], true);
+    }
+
+    #[test]
+    fn parameters_change_only_that_call() {
+        let rec = r#"{ "format": "vector-mon/recipe", "version": 1, "canvas": { "width": 24, "height": 24 },
+            "parameters": { "r": { "value": 6, "min": 3, "max": 9 } },
+            "entities": [{ "id": "c", "type": "circle", "cx": 12, "cy": 12, "r": "$r" }] }"#;
+        let svg = |args: Value| call("render_svg", args)["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(svg(json!({ "recipe": rec })).contains(r#"r="6""#));
+        assert!(svg(json!({ "recipe": rec, "parameters": { "r": 9 } })).contains(r#"r="9""#));
+        let r = call("check_recipe", json!({ "recipe": rec, "parameters": { "r": 11 } }));
+        let t = r["content"][0]["text"].as_str().unwrap();
+        assert!(t.starts_with("パラメータをこの呼び出しだけ変えて評価: $r = 11（max 9 より大きい）"), "{t}");
+        let r = call("render_png", json!({ "recipe": rec, "parameters": { "rr": 1 } }));
+        assert_eq!(r["isError"], true);
+        assert!(r["content"][0]["text"].as_str().unwrap().contains("あるもの: r"));
+        assert_eq!(call("render_svg", json!({ "recipe": rec, "parameters": { "r": "big" } }))["isError"], true);
     }
 }

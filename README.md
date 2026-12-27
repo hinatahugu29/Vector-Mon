@@ -158,9 +158,9 @@ AI が自分でレシピを検査し、描いた PNG を見ながら直せるよ
 | ツール | すること |
 |---|---|
 | `recipe_guide` | 説明書（`docs/recipe-guide.md`）を返す |
-| `check_recipe` | エラー・拘束・画素の揃い・見た目の点検・範囲の両端・色の注意を返す（CLI の `check` と同じ） |
-| `render_png` | PNG に描いて画像で返す（`size` 既定 256・最大 1024、`foreground` は #rrggbb）。検査の結果も添える |
-| `render_svg` | SVG の文字列を返す |
+| `check_recipe` | エラー・拘束・画素の揃い・見た目の点検・範囲の両端・色の注意を返す（CLI の `check` と同じ）。`parameters` でその呼び出しだけ値を変えられる |
+| `render_png` | PNG に描いて画像で返す（`size` 既定 256・最大 1024、`foreground` は #rrggbb）。検査の結果も添える。`parameters`（例 `{"padding": 3}`）で、範囲の端などの値にして描ける |
+| `render_svg` | SVG の文字列を返す（`parameters` も使える） |
 | `fix_request` | 修正依頼文を返す（`request` で依頼を書き足せる） |
 
 - レシピは JSON の文字列で受け取ります。ファイルは読み書きしません。
