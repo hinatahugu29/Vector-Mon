@@ -21,7 +21,24 @@ pub struct Thumb {
     /// エラーの数と、満たしていない拘束の数。
     errors: usize,
     violated: usize,
+    /// 見た目の点検の注意と、にじむ辺（キャンバスの大きさで）の数。範囲の両端は重いので、開いたアイコンだけで調べる。
+    looks: usize,
+    pixels: usize,
 }
+
+impl Thumb {
+    /// エラー（読めないものを含む）か。
+    fn bad(&self) -> bool {
+        self.errors > 0
+    }
+    /// エラーはないが注意があるか。
+    fn warn(&self) -> bool {
+        !self.bad() && self.violated + self.looks + self.pixels > 0
+    }
+}
+
+/// 共通パラメータを変えたときなど、作り直すサムネイルが多いときに 1 フレームで作り直す数。残りは次のフレームへ。
+const THUMBS_PER_FRAME: usize = 4;
 
 pub struct SetState {
     pub path: PathBuf,
@@ -309,12 +326,27 @@ impl VectorMonApp {
 
 /// 下部の帯。セットを開いていないときは何も描かない。
 pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
+    if app.set.is_none() {
+        return;
+    }
+    // 開いているアイコンの見た目の点検は、右の欄と同じもの（重いレシピでは編集が止まるまで待つ）を使う
+    let cur_looks = app.looks().0.issues.len();
     let Some(st) = &mut app.set else { return };
     let mut open: Option<usize> = None;
     let mut action: Option<&str> = None;
     ui.horizontal(|ui| {
         let name = if st.set.name.is_empty() { "セット" } else { st.set.name.as_str() };
         ui.label(RichText::new(format!("{name}{}", if st.any_dirty() { " *" } else { "" })).strong());
+        let made: Vec<&Thumb> = st.thumbs.iter().flatten().collect();
+        let (bad, warn) = (made.iter().filter(|t| t.bad()).count(), made.iter().filter(|t| t.warn()).count());
+        let (text, col) = match (bad, warn) {
+            (0, 0) => ("✔ 点検の注意なし".to_string(), COLOR_OK),
+            (0, w) => (format!("⚠ 注意のあるアイコン {w}"), COLOR_WARN),
+            (b, w) => (format!("✖ エラー {b}・注意 {w}"), COLOR_BAD),
+        };
+        ui.label(RichText::new(text).color(col).small()).on_hover_text(
+            "各アイコンのエラー・満たしていない拘束・見た目の点検・にじむ辺（キャンバスの大きさ）。範囲の両端は、開いたアイコンの右の欄で調べます",
+        );
         let shared: Vec<String> = st.set.parameters.0.iter().map(|p| format!("${}={}", p.name, p.value.to_text())).collect();
         ui.label(RichText::new(format!("共通: {}", shared.join(" "))).color(COLOR_DIM).small())
             .on_hover_text("セット共通のパラメータ。パラメータ欄で「セット」の印が付いた値を変えると、全アイコンに反映されます");
@@ -369,6 +401,8 @@ pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     });
     let px = st.thumb_px;
     let ppp = ctx.pixels_per_point();
+    let mut budget = THUMBS_PER_FRAME;
+    let mut pending = false;
     egui::ScrollArea::horizontal().show(ui, |ui| {
         ui.horizontal(|ui| {
             for i in 0..st.icons.len() {
@@ -379,11 +413,18 @@ pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                     (Err(_), _) => None,
                 };
                 let key = applied.as_ref().map(|r| r.to_json_pretty() + &px.to_string()).unwrap_or_default();
+                let cur = st.current == Some(i);
                 if st.thumbs[i].as_ref().is_none_or(|t| t.key != key) {
-                    st.thumbs[i] = Some(make_thumb(ctx, i, applied.as_ref(), px, key));
+                    // 開いているアイコンと、まだないものはすぐ作る。古いものの作り直しは 1 フレームに数個まで
+                    let old = st.thumbs[i].is_some() && !cur;
+                    if !old || budget > 0 {
+                        budget -= usize::from(old);
+                        st.thumbs[i] = Some(make_thumb(ctx, i, applied.as_ref(), px, key, cur.then_some(cur_looks)));
+                    } else {
+                        pending = true;
+                    }
                 }
                 let t = st.thumbs[i].as_ref().unwrap();
-                let cur = st.current == Some(i);
                 let frame = egui::Frame::NONE
                     .fill(Color32::from_rgb(BG_LIGHT[0], BG_LIGHT[1], BG_LIGHT[2]))
                     .inner_margin(6.0)
@@ -407,11 +448,12 @@ pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                         });
                         let stem = st.icons[i].stem();
                         let dirty = if st.icon_dirty[i] { " *" } else { "" };
-                        let (dot, col) = match (&st.icons[i].recipe, t.errors, t.violated) {
-                            (Err(_), _, _) => ("●", COLOR_BAD),
-                            (_, e, _) if e > 0 => ("●", COLOR_BAD),
-                            (_, _, v) if v > 0 => ("●", COLOR_WARN),
-                            _ => ("●", COLOR_OK),
+                        let (dot, col) = if st.icons[i].recipe.is_err() || t.bad() {
+                            ("✖", COLOR_BAD)
+                        } else if t.warn() {
+                            ("⚠", COLOR_WARN)
+                        } else {
+                            ("✔", COLOR_OK)
                         };
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(dot).color(col).small());
@@ -422,7 +464,10 @@ pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                     .interact(egui::Sense::click());
                 let hover = match &st.icons[i].recipe {
                     Err(e) => format!("{}\n読めません: {e}", st.icons[i].rel),
-                    Ok(_) => format!("{}\nエラー {}・満たしていない拘束 {}", st.icons[i].rel, t.errors, t.violated),
+                    Ok(_) => format!(
+                        "{}\nエラー {}・満たしていない拘束 {}・見た目の注意 {}・にじむ辺 {}",
+                        st.icons[i].rel, t.errors, t.violated, t.looks, t.pixels
+                    ),
                 };
                 if resp.on_hover_text(hover).clicked() && !cur && st.icons[i].recipe.is_ok() {
                     open = Some(i);
@@ -430,6 +475,9 @@ pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             }
         });
     });
+    if pending {
+        ctx.request_repaint();
+    }
     match action {
         Some("save") => app.save_set(),
         Some("export") => app.export_set_dialog(),
@@ -443,9 +491,10 @@ pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     }
 }
 
-fn make_thumb(ctx: &egui::Context, i: usize, recipe: Option<&Recipe>, px: u32, key: String) -> Thumb {
+/// `looks` があれば見た目の点検の数としてそれを使う（開いているアイコンは右の欄の結果を使い、二重に計算しない）。
+fn make_thumb(ctx: &egui::Context, i: usize, recipe: Option<&Recipe>, px: u32, key: String, looks: Option<usize>) -> Thumb {
     let Some(r) = recipe else {
-        return Thumb { key, tex: None, errors: 1, violated: 0 };
+        return Thumb { key, tex: None, errors: 1, violated: 0, looks: 0, pixels: 0 };
     };
     let ev = evaluate(r);
     let errors = ev.error_count();
@@ -460,7 +509,10 @@ fn make_thumb(ctx: &egui::Context, i: usize, recipe: Option<&Recipe>, px: u32, k
         let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
         ctx.load_texture(format!("set-thumb-{i}"), img, egui::TextureOptions::NEAREST)
     });
-    Thumb { key, tex, errors, violated }
+    let looks = looks.unwrap_or_else(|| vmon_core::looks::check_looks(r, &ev).issues.len());
+    let natural = ev.width.max(ev.height).round().max(1.0) as u32;
+    let pixels = vmon_core::pixel::check_pixels(r, &ev, natural).issues.len();
+    Thumb { key, tex, errors, violated, looks, pixels }
 }
 
 trait StrongIf {
