@@ -601,12 +601,15 @@ fn checks(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     let natural = app.ev.width.max(app.ev.height).round().max(1.0) as u32;
     let size = if app.pixel_size == 0 { natural } else { app.pixel_size };
     let px = vmon_core::pixel::check_pixels(&app.recipe, &app.ev, size);
-    let looks = app.looks().clone();
+    let (looks, looks_stale) = {
+        let (r, s) = app.looks();
+        (r.clone(), s)
+    };
     let (ranges, ranges_stale) = {
         let (r, s) = app.ranges();
         (r.clone(), s)
     };
-    if ranges_stale {
+    if ranges_stale || looks_stale {
         // 編集が止まったら作り直すので、そのときにもう一度描く
         ui.ctx().request_repaint_after(crate::app::RANGES_WAIT);
     }
@@ -623,7 +626,7 @@ fn checks(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     });
     ui.separator();
     pixel_check(app, ui, px, natural, size);
-    looks_check(app, ui, looks);
+    looks_check(app, ui, looks, looks_stale);
     ranges_check(app, ui, ranges, ranges_stale);
     if !colors.is_empty() {
         check_block(ui, "chk_color", "色", colors.len(), &format!("注意 {}", colors.len()), "固定色の、明るい背景・暗い背景でのコントラスト（3:1 未満）を調べます", |ui| {
@@ -682,8 +685,9 @@ fn ranges_check(app: &mut VectorMonApp, ui: &mut egui::Ui, rep: vmon_core::range
     });
 }
 
-fn looks_check(app: &mut VectorMonApp, ui: &mut egui::Ui, rep: vmon_core::looks::LookReport) {
+fn looks_check(app: &mut VectorMonApp, ui: &mut egui::Ui, rep: vmon_core::looks::LookReport, stale: bool) {
     let status = if rep.issues.is_empty() { "崩れて見える形なし".to_string() } else { format!("気になる形 {}", rep.issues.len()) };
+    let status = if stale { format!("{status}（作り直し待ち）") } else { status };
     let hover = "線幅の分の太さまで含めて、団子（線だけの小さい円）・キャンバスからのはみ出し・線のくっつき・浮いた端・少しだけ越えた端を探します。「1 px」はキャンバスの長辺を 24 としたときの 1 です。補助線と切り抜きの型は調べません";
     check_block(ui, "chk_looks", "見た目の点検", rep.issues.len(), &status, hover, |ui| {
         for issue in &rep.issues {

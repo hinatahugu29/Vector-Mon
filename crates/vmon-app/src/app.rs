@@ -25,6 +25,8 @@ pub const GUIDE: &str = include_str!("../../../docs/recipe-guide.md");
 
 /// 範囲の両端の点検を、最後の編集からこれだけ待ってから作り直す。
 pub const RANGES_WAIT: Duration = Duration::from_millis(300);
+/// 見た目の点検がこれ以上かかるレシピでは、編集が続く間は作り直さない（1 フレームの目安の半分）。
+pub const LOOKS_SLOW: Duration = Duration::from_millis(8);
 
 /// スナップ刻みの選択肢（0 はなし）。
 pub const SNAP_STEPS: &[f64] = &[0.0, 0.25, 0.5, 1.0];
@@ -118,7 +120,8 @@ pub struct VectorMonApp {
     /// 合成後の輪郭のキャッシュ（rev が変わったら作り直す）。
     outline_cache: Option<(u64, vmon_core::outline::Outline)>,
     /// 見た目の点検のキャッシュ（rev が変わったら作り直す）。
-    looks_cache: Option<(u64, vmon_core::looks::LookReport)>,
+    /// 3 つ目は作るのにかかった時間（重いレシピでは、編集が続く間は作り直さない）。
+    looks_cache: Option<(u64, vmon_core::looks::LookReport, Duration)>,
     /// 範囲の両端の点検のキャッシュ（rev が変わったら作り直す）。
     ranges_cache: Option<(u64, vmon_core::ranges::RangeReport)>,
     /// 最後にレシピを作り直した時刻（範囲の両端の点検を、編集が止まるまで待たせる）。

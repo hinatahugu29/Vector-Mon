@@ -180,12 +180,20 @@ impl VectorMonApp {
     }
 
     /// 見た目の点検（線幅込みで崩れて見える形）。編集のたびに作り直す。
-    pub fn looks(&mut self) -> &vmon_core::looks::LookReport {
-        if self.looks_cache.as_ref().map(|(r, _)| *r) != Some(self.rev) {
+    /// 図形どうしの組を調べるので図形が多いと重い。前回 LOOKS_SLOW 以上かかったときだけ、
+    /// 編集が続いている間（最後の編集から RANGES_WAIT）は前の結果のまま待つ。bool は「前の結果のまま」。
+    pub fn looks(&mut self) -> (&vmon_core::looks::LookReport, bool) {
+        let cached = self.looks_cache.as_ref().map(|(r, _, t)| (*r, *t));
+        let fresh = cached.is_some_and(|(r, _)| r == self.rev);
+        let slow = cached.is_some_and(|(_, t)| t >= LOOKS_SLOW);
+        let busy = self.edited_at.elapsed() < RANGES_WAIT;
+        if !fresh && !(slow && busy) {
+            let t = Instant::now();
             let rep = vmon_core::looks::check_looks(&self.recipe, &self.ev);
-            self.looks_cache = Some((self.rev, rep));
+            self.looks_cache = Some((self.rev, rep, t.elapsed()));
         }
-        &self.looks_cache.as_ref().unwrap().1
+        let c = self.looks_cache.as_ref().unwrap();
+        (&c.1, c.0 != self.rev)
     }
 
     /// 合成後の輪郭（線を輪郭にし、切り抜きと合わせて 1 つにした形）。編集のたびに作り直す。
@@ -528,5 +536,47 @@ impl VectorMonApp {
         if s.dirty {
             self.set_status(true, "前回の保存していない変更を戻しました（保存するまでファイルは前のままです）");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vmon_core::recipe::Num;
+
+    fn app() -> VectorMonApp {
+        let r = Recipe::from_json_str(
+            r#"{ "format": "vector-mon/recipe", "version": 1, "canvas": { "width": 24, "height": 24 },
+                 "style": { "stroke": "currentColor", "fill": "none", "stroke_width": 2 },
+                 "entities": [{ "id": "dot", "type": "circle", "cx": 12, "cy": 12, "r": 0.8 }] }"#,
+        )
+        .unwrap();
+        VectorMonApp::with_state(crate::storage::Settings::default(), r)
+    }
+
+    #[test]
+    fn light_looks_check_never_waits() {
+        let mut a = app();
+        assert_eq!(a.looks().0.issues.len(), 1, "r 0.8 は団子");
+        a.edit(None, |r| r.entities[0].r = Some(Num::lit(5.0)));
+        let (rep, stale) = a.looks();
+        assert!(!stale, "軽いレシピは編集の直後でもすぐ作り直す");
+        assert!(rep.issues.is_empty());
+    }
+
+    #[test]
+    fn slow_looks_check_waits_while_editing() {
+        let mut a = app();
+        a.looks();
+        // 前回が重かったことにする
+        a.looks_cache.as_mut().unwrap().2 = LOOKS_SLOW * 2;
+        a.edit(None, |r| r.entities[0].r = Some(Num::lit(5.0)));
+        let (rep, stale) = a.looks();
+        assert!(stale);
+        assert_eq!(rep.issues.len(), 1, "前の結果のまま");
+        std::thread::sleep(RANGES_WAIT + Duration::from_millis(50));
+        let (rep, stale) = a.looks();
+        assert!(!stale);
+        assert!(rep.issues.is_empty());
     }
 }
