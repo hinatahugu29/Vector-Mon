@@ -115,6 +115,10 @@ fn example_files_pass() {
             let r = Recipe::from_json_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
             let rep = check_looks(&r, &evaluate(&r));
             assert!(rep.issues.is_empty(), "{}: {:?}", p.display(), rep.issues.iter().map(|i| &i.message).collect::<Vec<_>>());
+            // 24 px で、にじむ辺も曲線の端のずれもない
+            let px = vmon_core::pixel::check_pixels(&r, &evaluate(&r), 24);
+            let all: Vec<&String> = px.issues.iter().chain(&px.curve_issues).map(|i| &i.message).collect();
+            assert!(all.is_empty() && px.notes.is_empty(), "{}: {all:?} {:?}", p.display(), px.notes);
         }
     }
 }

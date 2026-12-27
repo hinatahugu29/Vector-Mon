@@ -10,6 +10,6 @@
   },
   "style": { "stroke": "currentColor", "fill": "none", "stroke_width": "$stroke_width", "cap": "round", "join": "round" },
   "entities": [
-    { "id": "tri", "type": "polygon", "cx": 13, "cy": 12, "r": 8, "sides": 3, "rotation": 0, "round": "$radius" }
+    { "id": "tri", "type": "polygon", "cx": "9 + 13 / 3", "cy": 12, "r": "26 / 3", "sides": 3, "rotation": 0, "round": "$radius" }
   ]
 }

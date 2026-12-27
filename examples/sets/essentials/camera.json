@@ -11,6 +11,6 @@
   "style": { "stroke": "currentColor", "fill": "none", "stroke_width": "$stroke_width", "cap": "round", "join": "round" },
   "entities": [
     { "id": "body", "type": "polyline", "points": [["$padding", 8], [7, 8], [9, 5], [15, 5], [17, 8], ["$width - $padding", 8], ["$width - $padding", 20], ["$padding", 20]], "closed": true, "round": "$radius" },
-    { "id": "lens", "type": "circle", "cx": 12, "cy": 13.5, "r": "5.5 - $stroke_width" }
+    { "id": "lens", "type": "circle", "cx": 12, "cy": 14, "r": "5 - $stroke_width" }
   ]
 }
