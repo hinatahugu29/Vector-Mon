@@ -61,6 +61,43 @@ fn tools() -> Value {
                 "properties": { "recipe": recipe, "request": { "type": "string", "description": "書き足す依頼（任意）" } },
                 "required": ["recipe"]
             }
+        },
+        {
+            "name": "render_sheet",
+            "description": "確かめ用の一覧画像を返す。行はパラメータの値違い（既定では、既定値と、範囲のある数値のパラメータそれぞれの min・max）、列は実寸の大きさ違いを明るい背景と暗い背景で。各コマは実寸で描いて整数倍に拡大するので、小さいサイズのにじみも見える。行ごとの点検の要約も添える",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "recipe": recipe,
+                    "variants": { "type": "array", "items": params.clone(), "description": "行ごとのパラメータの値（例 [{}, {\"stroke_width\": 1}, {\"stroke_width\": 2.5}]。{} は既定）。最大 12 行" },
+                    "sizes": { "type": "array", "items": { "type": "integer" }, "description": "実寸の長辺ピクセル数（既定 [16, 24, 48]、1〜4 個、各 8〜256）" },
+                    "cell": { "type": "integer", "description": "1 コマの大きさ（既定 96、最大 192）" }
+                },
+                "required": ["recipe"]
+            }
+        },
+        {
+            "name": "import_svg",
+            "description": "SVG の文字列からレシピの下書きを作る。読めなかった要素は注意として返す。下書きは数値だけなので、パラメータ・式・拘束を足して意図を表すのはこのあと",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "svg": { "type": "string", "description": "SVG の文字列" }, "name": { "type": "string", "description": "レシピの名前（任意）" } },
+                "required": ["svg"]
+            }
+        },
+        {
+            "name": "solve_constraints",
+            "description": "レシピの拘束を満たすように、数値で書かれた座標・寸法を解いて動かす（式の項目は動かさない）。動かした項目と、解いたあとのレシピを返す",
+            "inputSchema": { "type": "object", "properties": { "recipe": recipe }, "required": ["recipe"] }
+        },
+        {
+            "name": "bake_constraint",
+            "description": "拘束 1 つを式に変える（例: 水平の拘束を、片方の y をもう片方の y の式にする）。関係が式として構造で保たれ、拘束は確かめ用に残る。書き換えた項目と、変えたあとのレシピを返す",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "recipe": recipe, "index": { "type": "integer", "description": "拘束の番号（constraints の 0 から。check_recipe の 拘束[n] の n）" } },
+                "required": ["recipe", "index"]
+            }
         }
     ])
 }
@@ -94,6 +131,13 @@ fn recipe_arg(args: &Value) -> Result<Recipe, String> {
 fn recipe_with_params(args: &Value) -> Result<(Recipe, String), String> {
     let mut r = recipe_arg(args)?;
     let Some(ps) = args.get("parameters") else { return Ok((r, String::new())) };
+    let done = apply_params(&mut r, ps)?;
+    let note = if done.is_empty() { String::new() } else { format!("パラメータをこの呼び出しだけ変えて評価: {}\n", done.join("、")) };
+    Ok((r, note))
+}
+
+/// `{"名前": 数値}` をレシピのパラメータに当てる。当てた値の説明（`$名前 = 値`、範囲の外なら注記）を返す。
+fn apply_params(r: &mut Recipe, ps: &Value) -> Result<Vec<String>, String> {
     let ps = ps.as_object().ok_or("parameters は {\"名前\": 数値} の形です")?;
     let mut done = Vec::new();
     for (name, v) in ps {
@@ -110,8 +154,81 @@ fn recipe_with_params(args: &Value) -> Result<(Recipe, String), String> {
         p.value = vmon_core::recipe::Num::Lit(v);
         done.push(format!("${name} = {}{out}", vmon_core::recipe::fmt_num(v)));
     }
-    let note = if done.is_empty() { String::new() } else { format!("パラメータをこの呼び出しだけ変えて評価: {}\n", done.join("、")) };
-    Ok((r, note))
+    Ok(done)
+}
+
+const MAX_SHEET_ROWS: usize = 12;
+
+/// render_sheet の行（説明と、値を当てたレシピ）。`variants` がなければ、既定と、
+/// 範囲（min・max）のある数値のパラメータそれぞれの両端。
+/// 行の説明と、値を当てたレシピ。
+type SheetRows = Vec<(String, Recipe)>;
+
+fn sheet_rows(args: &Value) -> Result<(SheetRows, Option<String>), String> {
+    let base = recipe_arg(args)?;
+    let mut rows = Vec::new();
+    match args.get("variants") {
+        Some(v) => {
+            let list = v.as_array().ok_or("variants は [{\"名前\": 数値}, …] の配列です")?;
+            if list.is_empty() {
+                return Err("variants が空です（省くと既定と範囲の両端を並べます）".into());
+            }
+            for ps in list {
+                let mut r = base.clone();
+                let done = apply_params(&mut r, ps)?;
+                rows.push((if done.is_empty() { "既定".to_string() } else { done.join("、") }, r));
+            }
+        }
+        None => {
+            rows.push(("既定".to_string(), base.clone()));
+            for p in &base.parameters.0 {
+                if !matches!(p.value, vmon_core::recipe::Num::Lit(_)) {
+                    continue;
+                }
+                for (end, v) in [("min", p.min), ("max", p.max)] {
+                    if let Some(v) = v {
+                        let mut r = base.clone();
+                        apply_params(&mut r, &json!({ p.name.clone(): v }))?;
+                        rows.push((format!("${} = {}（{end}）", p.name, vmon_core::recipe::fmt_num(v)), r));
+                    }
+                }
+            }
+        }
+    }
+    let cut = (rows.len() > MAX_SHEET_ROWS).then(|| format!("行が {} あるので、初めの {MAX_SHEET_ROWS} 行だけ並べました（variants で選べます）", rows.len()));
+    rows.truncate(MAX_SHEET_ROWS);
+    Ok((rows, cut))
+}
+
+fn sizes_arg(args: &Value) -> Result<Vec<u32>, String> {
+    let Some(v) = args.get("sizes") else { return Ok(vec![16, 24, 48]) };
+    let list = v.as_array().ok_or("sizes は [16, 24, 48] のような整数の配列です")?;
+    let sizes: Vec<u32> = list.iter().map(|n| n.as_u64().filter(|n| (8..=256).contains(n)).map(|n| n as u32)).collect::<Option<_>>().ok_or("sizes は 8〜256 の整数です")?;
+    if sizes.is_empty() || sizes.len() > 4 {
+        return Err("sizes は 1〜4 個にしてください".into());
+    }
+    Ok(sizes)
+}
+
+/// 1 行ぶんの短い点検の要約。
+fn row_summary(r: &Recipe, ev: &vmon_core::eval::Evaluation) -> String {
+    let errors = ev.error_count();
+    let looks = vmon_core::looks::check_looks(r, ev).issues;
+    let unsat = ev.constraints.iter().filter(|c| !matches!(c.state, vmon_core::constraints::ConstraintState::Satisfied)).count();
+    let mut parts = Vec::new();
+    if errors > 0 {
+        parts.push(format!("エラー {errors}"));
+    }
+    if unsat > 0 {
+        parts.push(format!("満たしていない拘束 {unsat}"));
+    }
+    for i in looks.iter().take(3) {
+        parts.push(format!("[見た目・{}] {}", i.kind.label(), i.message));
+    }
+    if looks.len() > 3 {
+        parts.push(format!("ほか見た目 {}", looks.len() - 3));
+    }
+    if parts.is_empty() { "問題なし".to_string() } else { parts.join(" / ") }
 }
 
 /// ツールを 1 つ呼ぶ。Ok は結果の content、Err は isError の文。
@@ -143,6 +260,54 @@ fn call_tool(name: &str, args: &Value) -> Result<Vec<Value>, String> {
             Ok(vec![text(
                 vmon_core::ai::fix_request(&r, &evaluate(&r), req).unwrap_or_else(|| "問題は見つかりませんでした（依頼の文を付けると依頼文を作ります）".into()),
             )])
+        }
+        "render_sheet" => {
+            let (rows, cut) = sheet_rows(args)?;
+            let sizes = sizes_arg(args)?;
+            let cell = args.get("cell").and_then(Value::as_u64).unwrap_or(96).clamp(32, 192) as u32;
+            let evs: Vec<vmon_core::eval::Evaluation> = rows.iter().map(|(_, r)| evaluate(r)).collect();
+            let refs: Vec<&vmon_core::eval::Evaluation> = evs.iter().collect();
+            let png = vmon_core::render::sheet_png(&refs, &sizes, cell)?;
+            let size_list = sizes.iter().map(|s| format!("{s}px")).collect::<Vec<_>>().join("・");
+            let mut t = format!("列: 明るい背景で {size_list}、続けて暗い背景で {size_list}（各コマは実寸を整数倍に拡大）\n行:\n");
+            for (i, ((label, r), ev)) in rows.iter().zip(&evs).enumerate() {
+                t += &format!("{}. {label}: {}\n", i + 1, row_summary(r, ev));
+            }
+            if let Some(c) = cut {
+                t += &format!("{c}\n");
+            }
+            Ok(vec![json!({ "type": "image", "data": base64(&png), "mimeType": "image/png" }), text(t)])
+        }
+        "import_svg" => {
+            let svg = args.get("svg").and_then(Value::as_str).ok_or("引数 svg（SVG の文字列）がありません")?;
+            let name = args.get("name").and_then(Value::as_str).unwrap_or("");
+            let im = vmon_core::import::from_svg(svg, name)?;
+            let mut t = format!("図形 {} 個の下書きです。\n", im.recipe.entities.len());
+            for n in &im.notes {
+                t += &format!("注意: {n}\n");
+            }
+            Ok(vec![text(t), text(im.recipe.to_json_pretty())])
+        }
+        "solve_constraints" => {
+            let mut r = recipe_arg(args)?;
+            let rep = vmon_core::solve::solve(&mut r, &[]);
+            let mut t = format!("{}\n", rep.message);
+            for (i, k, old, new) in &rep.changed {
+                t += &format!("- {}.{k}: {} → {}\n", r.entities[*i].id, vmon_core::recipe::fmt_num(*old), vmon_core::recipe::fmt_num(*new));
+            }
+            if rep.changed.is_empty() {
+                return Ok(vec![text(t)]);
+            }
+            Ok(vec![text(t), text(r.to_json_pretty())])
+        }
+        "bake_constraint" => {
+            let mut r = recipe_arg(args)?;
+            let i = args.get("index").and_then(Value::as_u64).ok_or("引数 index（拘束の番号）がありません")? as usize;
+            if i >= r.constraints.len() {
+                return Err(format!("拘束 {i} はありません（拘束は {} 個、番号は 0 から）", r.constraints.len()));
+            }
+            let msg = vmon_core::bake::bake_constraint(&mut r, i)?;
+            Ok(vec![text(format!("{msg}\n")), text(r.to_json_pretty())])
         }
         _ => Err(format!("知らないツールです: {name}")),
     }
@@ -235,7 +400,7 @@ mod tests {
         assert!(handle(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
         let r = handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["recipe_guide", "check_recipe", "render_png", "render_svg", "fix_request"]);
+        assert_eq!(names, ["recipe_guide", "check_recipe", "render_png", "render_svg", "fix_request", "render_sheet", "import_svg", "solve_constraints", "bake_constraint"]);
         let r = handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "nope" })).unwrap();
         assert_eq!(r["error"]["code"], -32601);
     }
@@ -275,5 +440,70 @@ mod tests {
         assert_eq!(r["isError"], true);
         assert!(r["content"][0]["text"].as_str().unwrap().contains("あるもの: r"));
         assert_eq!(call("render_svg", json!({ "recipe": rec, "parameters": { "r": "big" } }))["isError"], true);
+    }
+
+    fn png_size(b64: &str) -> (u32, u32) {
+        // 先頭 24 バイト（IHDR の幅・高さ）だけ戻す
+        let t = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut bits = Vec::new();
+        for c in b64.bytes().take(32) {
+            let v = t.iter().position(|x| *x == c).unwrap() as u32;
+            bits.extend((0..6).rev().map(|i| (v >> i) & 1));
+        }
+        let bytes: Vec<u8> = bits.chunks(8).map(|c| c.iter().fold(0u8, |a, b| (a << 1) | *b as u8)).collect();
+        (u32::from_be_bytes(bytes[16..20].try_into().unwrap()), u32::from_be_bytes(bytes[20..24].try_into().unwrap()))
+    }
+
+    #[test]
+    fn render_sheet_rows_and_columns() {
+        let rec = r#"{ "format": "vector-mon/recipe", "version": 1, "canvas": { "width": 24, "height": 24 },
+            "parameters": { "r": { "value": 6, "min": 1, "max": 9 }, "k": { "value": "$r * 2" } },
+            "style": { "stroke": "currentColor", "fill": "none", "stroke_width": 2 },
+            "entities": [{ "id": "c", "type": "circle", "cx": 12, "cy": 12, "r": "$r" }] }"#;
+        // 既定: 既定値と r の min・max（式の k は入らない）、列は 3 サイズ × 明暗
+        let r = call("render_sheet", json!({ "recipe": rec }));
+        assert_eq!(r["isError"], false, "{r}");
+        assert_eq!(png_size(r["content"][0]["data"].as_str().unwrap()), (4 + 6 * 100, 4 + 3 * 100));
+        let t = r["content"][1]["text"].as_str().unwrap();
+        assert!(t.contains("1. 既定: 問題なし"), "{t}");
+        assert!(t.contains("2. $r = 1（min）: [見た目・団子]"), "{t}");
+        assert!(t.contains("3. $r = 9（max）"), "{t}");
+        // 行と列を選ぶ
+        let r = call("render_sheet", json!({ "recipe": rec, "variants": [{}, { "r": 3 }], "sizes": [24], "cell": 48 }));
+        assert_eq!(png_size(r["content"][0]["data"].as_str().unwrap()), (4 + 2 * 52, 4 + 2 * 52));
+        assert!(r["content"][1]["text"].as_str().unwrap().contains("2. $r = 3: 問題なし"));
+        assert_eq!(call("render_sheet", json!({ "recipe": rec, "sizes": [2] }))["isError"], true);
+        assert_eq!(call("render_sheet", json!({ "recipe": rec, "variants": [] }))["isError"], true);
+    }
+
+    #[test]
+    fn import_solve_and_bake() {
+        let r = call("import_svg", json!({ "svg": r#"<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><blink/></svg>"#, "name": "dot" }));
+        assert_eq!(r["isError"], false, "{r}");
+        assert!(r["content"][0]["text"].as_str().unwrap().starts_with("図形 1 個の下書きです。"));
+        let draft = r["content"][1]["text"].as_str().unwrap();
+        assert!(Recipe::from_ai_text(draft).is_ok(), "下書きはそのままレシピとして読める");
+        assert_eq!(call("import_svg", json!({ "svg": "not svg" }))["isError"], true);
+
+        let rec = r#"{ "format": "vector-mon/recipe", "version": 1, "canvas": { "width": 24, "height": 24 },
+            "entities": [{ "id": "a", "type": "line", "x1": 4, "y1": 10, "x2": 20, "y2": 13 }],
+            "constraints": [{ "type": "horizontal", "a": "a.p1", "b": "a.p2" }] }"#;
+        let r = call("solve_constraints", json!({ "recipe": rec }));
+        assert_eq!(r["isError"], false, "{r}");
+        let solved = Recipe::from_ai_text(r["content"][1]["text"].as_str().unwrap()).unwrap();
+        let ev = evaluate(&solved);
+        assert!(ev.constraints.iter().all(|c| matches!(c.state, vmon_core::constraints::ConstraintState::Satisfied)));
+        // 同じ図形どうしは式にできない（理由を返す）
+        assert_eq!(call("bake_constraint", json!({ "recipe": rec, "index": 0 }))["isError"], true);
+        let rec = r#"{ "format": "vector-mon/recipe", "version": 1, "canvas": { "width": 24, "height": 24 },
+            "entities": [{ "id": "a", "type": "circle", "cx": 8, "cy": 10, "r": 2 }, { "id": "b", "type": "circle", "cx": 16, "cy": 13, "r": 2 }],
+            "constraints": [{ "type": "horizontal", "a": "a.center", "b": "b.center" }] }"#;
+        let r = call("bake_constraint", json!({ "recipe": rec, "index": 0 }));
+        assert_eq!(r["isError"], false, "{r}");
+        let baked = Recipe::from_ai_text(r["content"][1]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(baked.constraints.len(), 1, "拘束は確かめ用に残る");
+        let exprs = baked.entities.iter().filter(|e| matches!(e.field("cy"), Some(vmon_core::recipe::Num::Expr(_)))).count();
+        assert_eq!(exprs, 1, "片方の cy がもう片方の式になる");
+        assert_eq!(call("bake_constraint", json!({ "recipe": rec, "index": 5 }))["isError"], true);
     }
 }

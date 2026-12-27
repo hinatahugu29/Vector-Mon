@@ -301,3 +301,55 @@ pub fn png_bytes(ev: &Evaluation, size: u32, opts: &RenderOptions) -> Result<Vec
     let pixmap = render_icon(ev, size, opts).ok_or("画像を作れませんでした")?;
     pixmap.encode_png().map_err(|e| format!("PNG の作成に失敗しました: {e}"))
 }
+
+/// 一覧の 1 列の背景（明るい背景か暗い背景か）と、そのときの前景色。
+pub const SHEET_LIGHT: ([u8; 4], [u8; 4]) = ([255, 255, 255, 255], [17, 24, 39, 255]);
+pub const SHEET_DARK: ([u8; 4], [u8; 4]) = ([17, 24, 39, 255], [243, 244, 246, 255]);
+
+/// 確かめ用の一覧画像。行は `rows`（評価済みのレシピ）、列は `sizes` × 明暗の背景
+/// （`sizes` を明るい背景で並べたあと、同じ大きさを暗い背景で並べる）。
+/// 各コマは実寸で描いてから、`cell` ピクセルに収まる整数倍で拡大する（画素のにじみがそのまま見える）。
+/// レシピに背景色があれば、コマの背景の上にそれも描く。
+pub fn sheet_png(rows: &[&Evaluation], sizes: &[u32], cell: u32) -> Result<Vec<u8>, String> {
+    const GAP: u32 = 4;
+    if rows.is_empty() || sizes.is_empty() {
+        return Err("行と大きさが 1 つ以上要ります".into());
+    }
+    let cell = cell.clamp(16, 512);
+    let cols = sizes.len() as u32 * 2;
+    let w = GAP + cols * (cell + GAP);
+    let h = GAP + rows.len() as u32 * (cell + GAP);
+    let mut sheet = Pixmap::new(w, h).ok_or("画像を作れませんでした")?;
+    sheet.fill(tiny_skia::Color::from_rgba8(209, 213, 219, 255));
+    let (sw, data) = (w as usize, sheet.data_mut());
+    for (ri, ev) in rows.iter().enumerate() {
+        for (ci, (bg, fg)) in [SHEET_LIGHT, SHEET_DARK].into_iter().flat_map(|c| sizes.iter().map(move |_| c)).enumerate() {
+            let size = sizes[ci % sizes.len()].clamp(8, cell);
+            let x0 = (GAP + ci as u32 * (cell + GAP)) as usize;
+            let y0 = (GAP + ri as u32 * (cell + GAP)) as usize;
+            for y in 0..cell as usize {
+                for x in 0..cell as usize {
+                    data[((y0 + y) * sw + x0 + x) * 4..][..4].copy_from_slice(&bg);
+                }
+            }
+            let icon = render_icon(ev, size, &RenderOptions::from_eval(ev, fg)).ok_or("画像を作れませんでした")?;
+            let k = (cell / icon.width().max(icon.height())).max(1) as usize;
+            let (iw, ih) = (icon.width() as usize, icon.height() as usize);
+            let ox = x0 + (cell as usize).saturating_sub(iw * k) / 2;
+            let oy = y0 + (cell as usize).saturating_sub(ih * k) / 2;
+            let src = icon.data();
+            for y in 0..(ih * k).min(cell as usize) {
+                for x in 0..(iw * k).min(cell as usize) {
+                    let s = &src[((y / k) * iw + x / k) * 4..][..4];
+                    let d = &mut data[((oy + y) * sw + ox + x) * 4..][..4];
+                    // 乗算済みアルファの重ね塗り（下は不透明）
+                    let a = s[3] as u32;
+                    for c in 0..3 {
+                        d[c] = (s[c] as u32 + d[c] as u32 * (255 - a) / 255).min(255) as u8;
+                    }
+                }
+            }
+        }
+    }
+    sheet.encode_png().map_err(|e| format!("PNG の作成に失敗しました: {e}"))
+}
