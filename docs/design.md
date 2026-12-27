@@ -17,7 +17,7 @@
 | キャンバス | 正方形キャンバス、ホイールでカーソル中心ズーム、中ボタン／Space+ドラッグでパン | 同じ操作。座標変換は「ワールド（アイコン単位）↔ 画面」の 1 本のアフィン変換 |
 | 描画 | 書き出しと同じ tiny-skia で仕上がりテクスチャを作ってキャンバスに貼る | 同じ。**キャンバス表示＝PNG 書き出し＝実寸プレビュー**が同じ描画経路になる |
 | 日本語フォント・配色 | meiryo 等をシステムから読む、ダーク基調 | 同じ |
-| AI 連携 | `docs/ai-chat-prompt.md` をアプリに埋め込み「説明書をコピー」、CLI、MCP | MVP は `docs/recipe-guide.md`＋アプリから説明書コピー＋最小 CLI。MCP は後回し |
+| AI 連携 | `docs/ai-chat-prompt.md` をアプリに埋め込み「説明書をコピー」、CLI、MCP | MVP は `docs/recipe-guide.md`＋アプリから説明書コピー＋最小 CLI。MCP は後回し（その後 `vector-mon-cli mcp` として実装。下の「その後に実装したもの」） |
 | 配布 | `scripts/package.ps1`、CI、cargo-about | MVP では作らない（公開・配布しないため） |
 
 ## 2. データモデル（レシピ JSON が正本）
