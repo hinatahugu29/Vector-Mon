@@ -44,6 +44,7 @@ fn kind_label(kind: &str) -> &str {
         "arc" => "円弧",
         "ellipse" => "楕円",
         "polygon" => "正多角形",
+        "path" => "パス",
         _ => vmon_core::recipe::SHAPE_PRESETS.iter().find(|(k, _)| *k == kind).map_or(kind, |(_, l)| l),
     }
 }

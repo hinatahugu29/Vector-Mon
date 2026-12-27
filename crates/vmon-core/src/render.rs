@@ -38,6 +38,9 @@ pub fn geom_path(g: &Geom) -> Option<Path> {
             for s in segs {
                 match s {
                     crate::geom::Seg::Line(q) => pb.line_to(q.x as f32, q.y as f32),
+                    crate::geom::Seg::Cubic { c1, c2, to } => pb.cubic_to(c1.x as f32, c1.y as f32, c2.x as f32, c2.y as f32, to.x as f32, to.y as f32),
+                    crate::geom::Seg::Move(q) => pb.move_to(q.x as f32, q.y as f32),
+                    crate::geom::Seg::Close(_) => pb.close(),
                     crate::geom::Seg::Arc { c, r, start, sweep } => {
                         for (c1, c2, q) in arc_to_cubics(*c, *r, *start, start + sweep) {
                             pb.cubic_to(c1.x as f32, c1.y as f32, c2.x as f32, c2.y as f32, q.x as f32, q.y as f32);

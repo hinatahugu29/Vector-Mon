@@ -63,7 +63,7 @@ fn segments(g: &Geom) -> Vec<(P, P)> {
             let mut v = Vec::new();
             for s in segs {
                 let e = s.end();
-                if matches!(s, crate::geom::Seg::Line(_)) {
+                if matches!(s, crate::geom::Seg::Line(_) | crate::geom::Seg::Close(_)) {
                     v.push((prev, e));
                 }
                 prev = e;

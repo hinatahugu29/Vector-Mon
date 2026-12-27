@@ -294,7 +294,68 @@ impl Style {
 }
 
 /// 図形の種類（MVP で描けるもの）。
-pub const ENTITY_KINDS: &[&str] = &["line", "polyline", "rect", "circle", "arc", "ellipse", "polygon"];
+pub const ENTITY_KINDS: &[&str] = &["line", "polyline", "rect", "circle", "arc", "ellipse", "polygon", "path"];
+
+/// パスの部分パス（`type: "path"` の `paths` の 1 つ）。
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SubPath {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub closed: bool,
+    pub nodes: Vec<Node>,
+}
+
+/// パスの節点。`ix, iy` は入ってくる側、`ox, oy` は出ていく側の制御点（ベジェ曲線の取っ手、絶対座標）。
+/// 前後の節点のどちらかに取っ手があれば、その区間は 3 次ベジェ曲線、どちらにもなければ直線。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Node {
+    pub x: Num,
+    pub y: Num,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ix: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iy: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ox: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oy: Option<Num>,
+}
+
+impl Node {
+    pub fn new(x: f64, y: f64) -> Node {
+        Node { x: Num::Lit(x), y: Num::Lit(y), ix: None, iy: None, ox: None, oy: None }
+    }
+    /// 節点の項目（`x` `y` `ix` `iy` `ox` `oy`）。
+    pub fn get(&self, k: &str) -> Option<&Num> {
+        match k {
+            "x" => Some(&self.x),
+            "y" => Some(&self.y),
+            "ix" => self.ix.as_ref(),
+            "iy" => self.iy.as_ref(),
+            "ox" => self.ox.as_ref(),
+            "oy" => self.oy.as_ref(),
+            _ => None,
+        }
+    }
+    fn slot(&mut self, k: &str) -> Option<&mut Option<Num>> {
+        match k {
+            "ix" => Some(&mut self.ix),
+            "iy" => Some(&mut self.iy),
+            "ox" => Some(&mut self.ox),
+            "oy" => Some(&mut self.oy),
+            _ => None,
+        }
+    }
+}
+
+/// `paths.{部分パス}.{節点}.{項目}` を分ける。
+pub fn parse_path_key(key: &str) -> Option<(usize, usize, &str)> {
+    let rest = key.strip_prefix("paths.")?;
+    let mut it = rest.splitn(3, '.');
+    let s = it.next()?.parse().ok()?;
+    let n = it.next()?.parse().ok()?;
+    let k = it.next()?;
+    matches!(k, "x" | "y" | "ix" | "iy" | "ox" | "oy").then_some((s, n, k))
+}
 
 /// よく使う形（id, 表示名）。どれも一般の図形（円弧・正多角形）の設定で表す。
 pub const SHAPE_PRESETS: &[(&str, &str)] = &[
@@ -370,6 +431,9 @@ pub struct Entity {
     pub close: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub points: Option<Vec<[Num; 2]>>,
+    /// パス（`type: "path"`）の部分パス。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<SubPath>>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub closed: bool,
     #[serde(default, skip_serializing_if = "Style::is_empty")]
@@ -421,6 +485,19 @@ impl Entity {
 
     /// 編集できる寸法の項目名（polyline は `points.0.x` の形）。
     pub fn field_keys(&self) -> Vec<String> {
+        if self.kind == "path" {
+            let mut v = Vec::new();
+            for (s, sp) in self.paths.iter().flatten().enumerate() {
+                for (n, node) in sp.nodes.iter().enumerate() {
+                    for k in ["x", "y", "ix", "iy", "ox", "oy"] {
+                        if node.get(k).is_some() {
+                            v.push(format!("paths.{s}.{n}.{k}"));
+                        }
+                    }
+                }
+            }
+            return v;
+        }
         let mut v: Vec<String> = if self.kind == "polyline" {
             let n = self.points.as_ref().map_or(0, Vec::len);
             let mut v = Vec::with_capacity(n * 2);
@@ -465,6 +542,9 @@ impl Entity {
     }
 
     pub fn field(&self, key: &str) -> Option<&Num> {
+        if let Some((s, n, k)) = parse_path_key(key) {
+            return self.paths.as_ref()?.get(s)?.nodes.get(n)?.get(k);
+        }
         if let Some(i) = key.strip_prefix("rounds.").and_then(|i| i.parse::<usize>().ok()) {
             return self.rounds.as_ref()?.get(i);
         }
@@ -523,6 +603,20 @@ impl Entity {
 
     /// 項目へ値を書く。書けた（その項目がある）なら true。
     pub fn set_field(&mut self, key: &str, value: Num) -> bool {
+        if let Some((s, n, k)) = parse_path_key(key) {
+            let Some(node) = self.paths.as_mut().and_then(|p| p.get_mut(s)).and_then(|sp| sp.nodes.get_mut(n)) else {
+                return false;
+            };
+            match k {
+                "x" => node.x = value,
+                "y" => node.y = value,
+                _ => match node.slot(k) {
+                    Some(slot) => *slot = Some(value),
+                    None => return false,
+                },
+            }
+            return true;
+        }
         if let Some(i) = key.strip_prefix("rounds.").and_then(|i| i.parse::<usize>().ok()) {
             return match self.rounds.as_mut().and_then(|r| r.get_mut(i)) {
                 Some(slot) => {
@@ -660,6 +754,14 @@ impl Entity {
                     [Num::Lit(12.0), Num::Lit(8.0)],
                     [Num::Lit(18.0), Num::Lit(16.0)],
                 ]);
+            }
+            "path" => {
+                // 葉の形: 2 つの節点を、取っ手のある曲線でつなぐ
+                let mut a = Node::new(6.0, 18.0);
+                (a.ix, a.iy, a.ox, a.oy) = (Some(Num::Lit(14.0)), Some(Num::Lit(18.0)), Some(Num::Lit(6.0)), Some(Num::Lit(10.0)));
+                let mut b = Node::new(18.0, 6.0);
+                (b.ix, b.iy, b.ox, b.oy) = (Some(Num::Lit(10.0)), Some(Num::Lit(6.0)), Some(Num::Lit(18.0)), Some(Num::Lit(14.0)));
+                e.paths = Some(vec![SubPath { closed: true, nodes: vec![a, b] }]);
             }
             _ => {}
         }

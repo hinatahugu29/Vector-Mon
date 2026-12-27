@@ -155,6 +155,45 @@ pub(super) fn inspector(app: &mut VectorMonApp, ui: &mut egui::Ui, i: usize) {
             }
         });
     }
+    if e.kind == "path" {
+        let n = e.paths.as_ref().map_or(0, Vec::len);
+        for s in 0..n {
+            ui.horizontal(|ui| {
+                if n > 1 {
+                    ui.label(format!("部分 {s}"));
+                }
+                let sp = &e.paths.as_ref().unwrap()[s];
+                let mut closed = sp.closed;
+                if ui.checkbox(&mut closed, "閉じる").changed() {
+                    app.edit(None, |r| r.entities[i].paths.as_mut().unwrap()[s].closed = closed);
+                }
+                if ui.small_button("節点を追加").on_hover_text("最後の節点の少し先に節点を足します（取っ手なし）").clicked() {
+                    let ev = app.ev.clone();
+                    app.edit(None, |r| {
+                        let k = r.entities[i].paths.as_ref().unwrap()[s].nodes.len();
+                        let v = |f: &str| ev.entities.get(i).and_then(|e| e.as_ref().ok()).and_then(|e| e.value(&format!("paths.{s}.{}.{f}", k - 1))).unwrap_or(12.0);
+                        r.entities[i].paths.as_mut().unwrap()[s].nodes.push(vmon_core::recipe::Node::new(v("x") + 2.0, v("y")));
+                    });
+                }
+                if sp.nodes.len() > 2 && ui.small_button("最後の節点を削除").clicked() {
+                    app.edit(None, |r| {
+                        r.entities[i].paths.as_mut().unwrap()[s].nodes.pop();
+                    });
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            if ui.small_button("なめらかにする").on_hover_text("節点を通るなめらかな曲線になるよう、取っ手を付け直します（式の取っ手は残します）").clicked() {
+                let ev = app.ev.clone();
+                app.edit(None, |r| {
+                    vmon_core::edit::smooth_path(r, &ev, i);
+                });
+            }
+            if ui.small_button("直線にする").on_hover_text("取っ手をすべて外し、節点を直線でつなぎます").clicked() {
+                app.edit(None, |r| vmon_core::edit::straighten_path(r, i));
+            }
+        });
+    }
     ui.horizontal(|ui| {
         let mut c = e.construction;
         if ui.checkbox(&mut c, "作図補助線").changed() {

@@ -77,6 +77,13 @@ fn element(g: &Geom) -> Option<String> {
                     crate::geom::Seg::Line(q) => {
                         let _ = write!(d, " L{} {}", n(q.x), n(q.y));
                     }
+                    crate::geom::Seg::Cubic { c1, c2, to } => {
+                        let _ = write!(d, " C{} {} {} {} {} {}", n(c1.x), n(c1.y), n(c2.x), n(c2.y), n(to.x), n(to.y));
+                    }
+                    crate::geom::Seg::Move(q) => {
+                        let _ = write!(d, " M{} {}", n(q.x), n(q.y));
+                    }
+                    crate::geom::Seg::Close(_) => d.push_str(" Z"),
                     crate::geom::Seg::Arc { c, r, start, sweep } => {
                         // SVG の円弧は 360° を 1 回で描けないので半分ずつ
                         let parts = if sweep.abs() > 359.0 { 2 } else { 1 };

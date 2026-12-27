@@ -31,6 +31,7 @@ fn parse_ref<'a>(recipe: &Recipe, s: &'a str) -> Result<Ref<'a>, String> {
 fn point_keys(recipe: &Recipe, ev: &Evaluation, entity: usize, name: &str) -> Option<(String, String)> {
     handles(recipe, ev, entity).into_iter().find(|h| h.name == name).and_then(|h| match h.kind {
         HandleKind::Point { x, y } => Some((x, y)),
+        HandleKind::Node { s, n } => Some((format!("paths.{s}.{n}.x"), format!("paths.{s}.{n}.y"))),
         _ => None,
     })
 }

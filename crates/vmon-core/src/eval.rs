@@ -452,7 +452,9 @@ impl Ctx<'_> {
                 ENTITY_KINDS.join(", ")
             ));
         }
-        let geom = if kind == "polyline" {
+        let geom = if kind == "path" {
+            self.build_path(e, &mut values)?
+        } else if kind == "polyline" {
             let pts = e.points.as_deref().unwrap_or(&[]);
             if pts.len() < 2 {
                 return Err("points は 2 点以上必要です".into());
@@ -614,6 +616,53 @@ impl Ctx<'_> {
             geom,
             style,
         })
+    }
+
+    /// パス: 部分パスごとに節点をつなぐ。どちらかの節点に取っ手があれば 3 次ベジェ曲線、なければ直線。
+    fn build_path(&mut self, e: &Entity, values: &mut Vec<(String, f64)>) -> Result<Geom, String> {
+        let sps = e.paths.as_deref().unwrap_or(&[]);
+        if sps.is_empty() {
+            return Err("paths がありません（部分パスを 1 つ以上書いてください）".into());
+        }
+        let mut start = None;
+        let mut segs = Vec::new();
+        let mut all = Vec::new();
+        for (si, sp) in sps.iter().enumerate() {
+            if sp.nodes.len() < 2 {
+                return Err(format!("paths[{si}] は節点が 2 つ以上必要です"));
+            }
+            let mut nodes = Vec::with_capacity(sp.nodes.len());
+            for (ni, node) in sp.nodes.iter().enumerate() {
+                let mut get = |k: &str| -> Result<Option<f64>, String> {
+                    match node.get(k) {
+                        Some(n) => {
+                            let v = self.eval_num(n, true).map_err(|m| format!("paths[{si}][{ni}].{k}: {m}"))?;
+                            values.push((format!("paths.{si}.{ni}.{k}"), v));
+                            Ok(Some(v))
+                        }
+                        None => Ok(None),
+                    }
+                };
+                let pos = p(get("x")?.unwrap_or(0.0), get("y")?.unwrap_or(0.0));
+                let pair = |a: Option<f64>, b: Option<f64>, name: &str| match (a, b) {
+                    (Some(x), Some(y)) => Ok(Some(p(x, y))),
+                    (None, None) => Ok(None),
+                    _ => Err(format!("paths[{si}][{ni}]: {name} は x と y を組で書いてください")),
+                };
+                let hin = pair(get("ix")?, get("iy")?, "ix, iy")?;
+                let hout = pair(get("ox")?, get("oy")?, "ox, oy")?;
+                nodes.push((pos, hin, hout));
+                all.push(pos);
+            }
+            let first = nodes[0].0;
+            match start {
+                None => start = Some(first),
+                Some(_) => segs.push(Seg::Move(first)),
+            }
+            crate::geom::bezier_segs(&nodes, sp.closed, &mut segs);
+        }
+        let base = Geom::Polyline { pts: all, closed: false };
+        Ok(Geom::Path { start: start.unwrap_or_default(), segs, closed: false, base: Box::new(base) })
     }
 
     pub fn resolve_style(&mut self, base: &Style, over: &Style) -> Result<ResolvedStyle, String> {

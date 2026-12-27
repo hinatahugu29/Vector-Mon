@@ -28,6 +28,8 @@ pub enum HandleKind {
     Vertex,
     /// 角丸の半径（`corner` 番目の頂点から辺に沿った距離で round を変える）。
     Round { corner: usize },
+    /// パスの節点（`s` 番目の部分パスの `n` 番目）。取っ手（制御点）も一緒に動かす。
+    Node { s: usize, n: usize },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -77,6 +79,28 @@ pub fn handles(recipe: &Recipe, ev: &Evaluation, entity: usize) -> Vec<Handle> {
 }
 
 fn base_handles(recipe: &Recipe, ee: &crate::eval::EntityEval, entity: usize) -> Vec<Handle> {
+    if let Some(e) = recipe.entities.get(entity).filter(|e| e.kind == "path") {
+        // パス: 節点（p0, p1, …、部分パスをまたいで通し番号）と、その取っ手（in0, out0, …）
+        let mut v = Vec::new();
+        let mut k = 0;
+        for (s, sp) in e.paths.iter().flatten().enumerate() {
+            for (n, node) in sp.nodes.iter().enumerate() {
+                let key = |f: &str| format!("paths.{s}.{n}.{f}");
+                let at = |fx: &str, fy: &str| Some(p(ee.value(&key(fx))?, ee.value(&key(fy))?));
+                let keys: Vec<String> = ["x", "y", "ix", "iy", "ox", "oy"].iter().filter(|f| node.get(f).is_some()).map(|f| key(f)).collect();
+                let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+                v.push(mk(recipe, entity, &format!("p{k}"), at("x", "y").unwrap_or_default(), HandleKind::Node { s, n }, &refs));
+                for (name, fx, fy) in [("in", "ix", "iy"), ("out", "ox", "oy")] {
+                    if let Some(q) = at(fx, fy) {
+                        let (kx, ky) = (key(fx), key(fy));
+                        v.push(mk(recipe, entity, &format!("{name}{k}"), q, HandleKind::Point { x: kx.clone(), y: ky.clone() }, &[&kx, &ky]));
+                    }
+                }
+                k += 1;
+            }
+        }
+        return v;
+    }
     if recipe.entities.get(entity).is_some_and(|e| e.kind == "polygon") {
         // 正多角形・星は中心と外側の半径（最初の頂点）で動かす
         let c = p(ee.value("cx").unwrap_or(0.0), ee.value("cy").unwrap_or(0.0));
@@ -300,6 +324,19 @@ pub fn drag_handle(
             write(recipe, h.entity, x, snap(to.x, step), &mut res);
             write(recipe, h.entity, y, snap(to.y, step), &mut res);
         }
+        HandleKind::Node { s, n } => {
+            let key = |f: &str| format!("paths.{s}.{n}.{f}");
+            let old = p(ee.value(&key("x")).unwrap_or(0.0), ee.value(&key("y")).unwrap_or(0.0));
+            let new = p(snap(to.x, step), snap(to.y, step));
+            write(recipe, h.entity, &key("x"), new.x, &mut res);
+            write(recipe, h.entity, &key("y"), new.y, &mut res);
+            // 取っ手は節点と同じだけ動かす（曲線の形を保つ）
+            for (f, d) in [("ix", new.x - old.x), ("iy", new.y - old.y), ("ox", new.x - old.x), ("oy", new.y - old.y)] {
+                if let Some(v) = ee.value(&key(f)) {
+                    write(recipe, h.entity, &key(f), v + d, &mut res);
+                }
+            }
+        }
         HandleKind::RectSize => {
             let x0 = ee.value("x").unwrap_or(0.0);
             let y0 = ee.value("y").unwrap_or(0.0);
@@ -416,7 +453,65 @@ pub fn position_keys(recipe: &Recipe, entity: usize) -> Vec<(String, bool)> {
                 .flat_map(|i| [(format!("points.{i}.x"), true), (format!("points.{i}.y"), false)])
                 .collect()
         }
+        // パス: 節点と取っ手のすべて（最初の節点が基準点）
+        "path" => e.field_keys().into_iter().map(|k| {
+            let is_x = k.ends_with(".x") || k.ends_with(".ix") || k.ends_with(".ox");
+            (k, is_x)
+        }).collect(),
         _ => Vec::new(),
+    }
+}
+
+/// 点を順に通るなめらかな曲線のパス（曲線ツール用）。
+pub fn smooth_path_entity(id: String, pts: &[P], closed: bool) -> crate::recipe::Entity {
+    let mut e = crate::recipe::Entity::new_default("path", id);
+    let nodes = pts
+        .iter()
+        .zip(crate::geom::smooth_handles(pts, closed))
+        .map(|(q, (hi, ho))| crate::recipe::Node {
+            x: Num::lit(q.x),
+            y: Num::lit(q.y),
+            ix: hi.map(|h| Num::lit(h.x)),
+            iy: hi.map(|h| Num::lit(h.y)),
+            ox: ho.map(|h| Num::lit(h.x)),
+            oy: ho.map(|h| Num::lit(h.y)),
+        })
+        .collect();
+    e.paths = Some(vec![crate::recipe::SubPath { closed, nodes }]);
+    e
+}
+
+/// パスの取っ手を、節点を通るなめらかな曲線になるように付け直す（式の取っ手は残す）。直した節点の数を返す。
+pub fn smooth_path(recipe: &mut Recipe, ev: &Evaluation, entity: usize) -> usize {
+    let Some(Ok(ee)) = ev.entities.get(entity) else { return 0 };
+    let Some(sps) = recipe.entities.get_mut(entity).and_then(|e| e.paths.as_mut()) else { return 0 };
+    let mut count = 0;
+    for (s, sp) in sps.iter_mut().enumerate() {
+        let pts: Vec<P> = (0..sp.nodes.len())
+            .map(|n| p(ee.value(&format!("paths.{s}.{n}.x")).unwrap_or(0.0), ee.value(&format!("paths.{s}.{n}.y")).unwrap_or(0.0)))
+            .collect();
+        for (node, (hi, ho)) in sp.nodes.iter_mut().zip(crate::geom::smooth_handles(&pts, sp.closed)) {
+            let set = |slot: &mut Option<Num>, v: Option<f64>| {
+                if !slot.as_ref().is_some_and(Num::is_expr) {
+                    *slot = v.map(Num::lit);
+                }
+            };
+            set(&mut node.ix, hi.map(|h| h.x));
+            set(&mut node.iy, hi.map(|h| h.y));
+            set(&mut node.ox, ho.map(|h| h.x));
+            set(&mut node.oy, ho.map(|h| h.y));
+            count += 1;
+        }
+    }
+    count
+}
+
+/// パスの取っ手をすべて外し、節点を直線でつなぐ。
+pub fn straighten_path(recipe: &mut Recipe, entity: usize) {
+    for sp in recipe.entities.get_mut(entity).and_then(|e| e.paths.as_mut()).into_iter().flatten() {
+        for node in &mut sp.nodes {
+            (node.ix, node.iy, node.ox, node.oy) = (None, None, None, None);
+        }
     }
 }
 

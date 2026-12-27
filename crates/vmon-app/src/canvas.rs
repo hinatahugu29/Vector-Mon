@@ -58,10 +58,12 @@ pub enum Tool {
     Polyline,
     /// 3 点（始点・通過点・終点）をクリックして円弧。
     Arc3,
+    /// クリックした点を通るなめらかな曲線（パス）。確定・閉じ方は折れ線と同じ。
+    Curve,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 9] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 10] = [
         (Tool::Select, "選択", "V"),
         (Tool::Line, "直線", "L"),
         (Tool::Rect, "矩形", "R"),
@@ -71,14 +73,15 @@ impl Tool {
         (Tool::Star, "星", "S"),
         (Tool::Polyline, "折れ線", "P"),
         (Tool::Arc3, "円弧 3 点", "A"),
+        (Tool::Curve, "曲線", "B"),
     ];
     /// クリックで点を置いていくツールか。
     pub fn is_click_tool(self) -> bool {
-        matches!(self, Tool::Polyline | Tool::Arc3)
+        matches!(self, Tool::Polyline | Tool::Arc3 | Tool::Curve)
     }
     fn kind(self) -> Option<&'static str> {
         match self {
-            Tool::Select | Tool::Polyline | Tool::Arc3 => None,
+            Tool::Select | Tool::Polyline | Tool::Arc3 | Tool::Curve => None,
             Tool::Line => Some("line"),
             Tool::Rect => Some("rect"),
             Tool::Circle => Some("circle"),
@@ -372,8 +375,23 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             })
             .cloned()
     });
+    // パスの取っ手（in0, out0, …）は、節点（p0, …）との間に細い線を引き、丸で描く
+    for h in &hs {
+        if let Some(k) = h.name.strip_prefix("in").or_else(|| h.name.strip_prefix("out"))
+            && let Some(node) = hs.iter().find(|n| n.name == format!("p{k}"))
+        {
+            painter.line_segment([view.to_screen(node.pos), view.to_screen(h.pos)], Stroke::new(1.0, ACCENT.gamma_multiply(0.7)));
+        }
+    }
     for h in &hs {
         let c = view.to_screen(h.pos);
+        if h.name.starts_with("in") || h.name.starts_with("out") {
+            let hot = hovered_handle.as_ref().is_some_and(|hh| hh.name == h.name);
+            let fill = if h.fully_locked() { Color32::from_gray(90) } else { Color32::WHITE };
+            painter.circle_filled(c, if hot { 5.0 } else { 3.5 }, fill);
+            painter.circle_stroke(c, if hot { 5.0 } else { 3.5 }, Stroke::new(1.5, if h.locked.is_empty() { ACCENT } else { EXPR }));
+            continue;
+        }
         let hot = hovered_handle.as_ref().is_some_and(|hh| hh.name == h.name);
         let r = if hot { 6.0 } else { 4.5 };
         let (fill, stroke) = if h.fully_locked() {
@@ -472,6 +490,11 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         }
         let g = match (app.canvas.tool, pts.len()) {
             (Tool::Arc3, 3) => vmon_core::geom::arc_through(pts[0], pts[1], pts[2]).map(|(c, r, start, end)| Geom::Arc { c, r, start, end }),
+            (Tool::Curve, _) => {
+                // 最初の点に重ねたら閉じた曲線
+                let closed = pts.len() >= 4 && pts[0].dist(*pts.last().unwrap()) < 1e-9;
+                vmon_core::geom::smooth_geom(if closed { &pts[..pts.len() - 1] } else { &pts }, closed)
+            }
             _ => Some(Geom::Polyline { pts: pts.clone(), closed: false }),
         };
         if let Some(g) = g {
@@ -608,7 +631,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         }
     }
 
-    if app.canvas.tool == Tool::Polyline && response.double_clicked() && app.canvas.clicks.len() >= 2 {
+    if matches!(app.canvas.tool, Tool::Polyline | Tool::Curve) && response.double_clicked() && app.canvas.clicks.len() >= 2 {
         finish_click_tool(app);
     }
 
@@ -1006,6 +1029,20 @@ pub fn finish_click_tool(app: &mut VectorMonApp) {
             e.closed = closed;
             e
         }
+        Tool::Curve => {
+            let mut pts = pts;
+            pts.dedup_by(|a, b| a.dist(*b) < 1e-9);
+            if pts.len() < 2 {
+                app.set_status(false, "曲線は 2 点以上置いてください（ダブルクリック・Enter で確定）");
+                return;
+            }
+            let closed = pts.len() >= 4 && pts[0].dist(*pts.last().unwrap()) < 1e-9;
+            if closed {
+                pts.pop();
+            }
+            let id = app.recipe.fresh_id("path");
+            vmon_core::edit::smooth_path_entity(id, &pts, closed)
+        }
         Tool::Arc3 => {
             let [a, m, b] = [pts[0], pts[1], pts[2]];
             let Some((c, r, start, end)) = vmon_core::geom::arc_through(a, m, b) else {
@@ -1306,6 +1343,35 @@ mod tests {
         drag(&mut app, p(10.0, 6.0), p(10.0, 6.0), true);
         drag(&mut app, p(11.0, 15.0), p(11.0, 15.0), true);
         assert_eq!(app.canvas.clicks, vec![p(4.0, 4.0), p(10.0, 4.0), p(10.0, 15.0)]);
+    }
+
+    #[test]
+    fn curve_tool_makes_a_smooth_path_and_its_handles_drag() {
+        let mut app = app_with("");
+        app.canvas.tool = Tool::Curve;
+        for q in [p(4.0, 12.0), p(12.0, 4.0), p(20.0, 12.0), p(12.0, 20.0), p(4.0, 12.0)] {
+            drag(&mut app, q, q, false);
+        }
+        finish_click_tool(&mut app);
+        let e = app.recipe.entities.last().expect("パスができる").clone();
+        assert_eq!(e.kind, "path");
+        let sp = &e.paths.as_ref().unwrap()[0];
+        assert!(sp.closed, "最初の点に重ねたら閉じる");
+        assert_eq!(sp.nodes.len(), 4);
+        // なめらか: 上の節点 (12,4) の取っ手は水平（前 (4,12) と次 (20,12) の向き）
+        assert_eq!((lit(&sp.nodes[1].ix), lit(&sp.nodes[1].iy), lit(&sp.nodes[1].ox)), (9.3333, 4.0, 14.6667));
+        let i = app.recipe.entities.len() - 1;
+        assert_eq!(app.selected, Some(i));
+        assert!(app.ev.entities[i].as_ref().unwrap().geom.contains(p(12.0, 12.0)));
+        // 取っ手をドラッグ
+        drag(&mut app, p(14.6667, 4.0), p(16.0, 2.0), false);
+        let n1 = &app.recipe.entities[i].paths.as_ref().unwrap()[0].nodes[1];
+        assert_eq!((lit(&n1.ox), lit(&n1.oy)), (16.0, 2.0));
+        assert_eq!(lit(&n1.ix), 9.3333, "入る側は動かない");
+        // 節点をドラッグすると取っ手も一緒に動く
+        drag(&mut app, p(12.0, 4.0), p(12.0, 6.0), false);
+        let n1 = &app.recipe.entities[i].paths.as_ref().unwrap()[0].nodes[1];
+        assert_eq!((lit(&Some(n1.y.clone())), lit(&n1.iy), lit(&n1.oy)), (6.0, 6.0, 4.0));
     }
 
     #[test]

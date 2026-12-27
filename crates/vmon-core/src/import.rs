@@ -2,8 +2,9 @@
 //!
 //! 読めるもの: `line` `rect` `circle` `ellipse` `polyline` `polygon` `path`、`g` の入れ子、
 //! 線・塗りの属性（属性と `style="…"` の両方）、移動と拡大縮小だけの `transform`。
-//! `path` は直線だけの部分を折れ線に、円弧 1 本だけの部分を円弧にする。曲線（C/S/Q/T）と、
-//! 楕円の円弧・ほかの図形につながった円弧は折れ線で近似する（寸法としては編集しにくい）。
+//! `path` は直線だけの部分を折れ線に、円弧 1 本だけの部分を円弧にする。曲線（C/S/Q/T）や、
+//! ほかの線につながった円弧のある部分はパス（`type: "path"`、3 次ベジェ曲線）にする（円弧は曲線に直す）。
+//! そのうち傾いた楕円の円弧は折れ線で近似する。
 //! 読めないもの（文字・画像・グラデーション・mask・clipPath・回転など）は飛ばし、`notes` に書く。
 
 use std::collections::BTreeMap;
@@ -334,10 +335,23 @@ impl Notes {
 
 enum Part {
     Poly(Vec<P>, bool),
+    /// 曲線のある部分: 節点（位置・入る側の取っ手・出る側の取っ手）と、閉じているか。
+    Bez(Vec<BNode>, bool),
     /// 円弧 1 本: 中心・半径・開始角・終了角（時計回り）。
     Arc(P, f64, f64, f64),
     /// 楕円の円弧 1 本（軸が縦横のもの）: 中心・横半径・縦半径・開始角・終了角（中心からの向き、時計回り）。
     EArc(P, f64, f64, f64, f64),
+}
+
+#[derive(Clone, Copy)]
+struct BNode {
+    p: P,
+    i: Option<P>,
+    o: Option<P>,
+}
+
+fn bn(p: P) -> BNode {
+    BNode { p, i: None, o: None }
 }
 
 /// 楕円の円弧（軸が縦横のもの）を、中心・半径と、中心から見た向きの開始角・終了角にする。傾いたものは None。
@@ -502,29 +516,47 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
     let mut segs = 0usize;
     // 今の部分にある（円の）円弧の数
     let mut arcs = 0usize;
+    // 今の部分の節点（曲線のある部分をパスにするため、折れ線の点と並べて持つ）
+    let mut nodes: Vec<BNode> = Vec::new();
     let mut curved = false;
     let mut p = pt(0.0, 0.0);
     let mut start = p;
     let mut last_ctrl: Option<P> = None;
-    let flush = |pts: &mut Vec<P>, parts: &mut Vec<Part>, closed: bool, lone: &mut Option<(P, f64, f64, f64, f64)>, segs: usize| {
+    // ほかの線とつながった円弧をパスにしたか
+    let mut linked_arcs = false;
+    // 曲線（C/S/Q/T）か、ほかの線につながった円弧があればパスにする
+    let flush = |pts: &mut Vec<P>, nodes: &mut Vec<BNode>, parts: &mut Vec<Part>, closed: bool, lone: &mut Option<(P, f64, f64, f64, f64)>, segs: usize, bez: bool| {
         if let (Some((c, rx, ry, s, e)), 1) = (lone.take(), segs) {
             parts.push(if (rx - ry).abs() <= 1e-9 * rx.max(1.0) { Part::Arc(c, rx, s, e) } else { Part::EArc(c, rx, ry, s, e) });
+        } else if bez && nodes.len() >= 2 {
+            let mut ns = std::mem::take(nodes);
+            // 閉じたとき、最後の節点が始まりと重なれば 1 つにまとめる
+            if closed && ns.len() > 2 && ns[0].p.dist(ns[ns.len() - 1].p) < 1e-9 {
+                let last = ns.pop().unwrap();
+                ns[0].i = last.i;
+            }
+            parts.push(Part::Bez(ns, closed));
         } else if pts.len() >= 2 {
             parts.push(Part::Poly(std::mem::take(pts), closed));
         }
         pts.clear();
+        nodes.clear();
         *lone = None;
     };
+    // 今の部分に曲線（C/S/Q/T）があるか
+    let mut part_curved = false;
     for (cmd, v) in toks {
         let rel = cmd.is_ascii_lowercase();
         let base = |p: P| if rel { p } else { pt(0.0, 0.0) };
         match cmd.to_ascii_uppercase() {
             'M' => {
-                if arcs > 0 && !(lone_arc.is_some() && segs == 1) {
-                    notes.add("ほかの線とつながった円弧は折れ線で近似しました".into());
+                let bez = part_curved || (arcs > 0 && !(lone_arc.is_some() && segs == 1));
+                if bez && !part_curved {
+                    linked_arcs = true;
                 }
                 arcs = 0;
-                flush(&mut pts, &mut parts, false, &mut lone_arc, segs);
+                flush(&mut pts, &mut nodes, &mut parts, false, &mut lone_arc, segs, bez);
+                part_curved = false;
                 segs = 0;
                 for (i, xy) in v.as_chunks::<2>().0.iter().enumerate() {
                     let o = base(p);
@@ -535,6 +567,7 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
                         segs += 1;
                     }
                     pts.push(p);
+                    nodes.push(bn(p));
                 }
                 last_ctrl = None;
             }
@@ -543,6 +576,7 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
                     let o = base(p);
                     p = pt(o.x + xy[0], o.y + xy[1]);
                     pts.push(p);
+                    nodes.push(bn(p));
                     segs += 1;
                 }
                 last_ctrl = None;
@@ -551,6 +585,7 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
                 for x in &v {
                     p = pt(if rel { p.x + x } else { *x }, p.y);
                     pts.push(p);
+                    nodes.push(bn(p));
                     segs += 1;
                 }
                 last_ctrl = None;
@@ -559,6 +594,7 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
                 for y in &v {
                     p = pt(p.x, if rel { p.y + y } else { *y });
                     pts.push(p);
+                    nodes.push(bn(p));
                     segs += 1;
                 }
                 last_ctrl = None;
@@ -585,18 +621,28 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
                             let b1 = pt(p.x + 2.0 / 3.0 * (ctrl.x - p.x), p.y + 2.0 / 3.0 * (ctrl.y - p.y));
                             let b2 = pt(end.x + 2.0 / 3.0 * (ctrl.x - end.x), end.y + 2.0 / 3.0 * (ctrl.y - end.y));
                             pts.extend(cubic(p, b1, b2, end));
+                            if let Some(l) = nodes.last_mut() {
+                                l.o = Some(b1);
+                            }
+                            nodes.push(BNode { p: end, i: Some(b2), o: None });
                             p = end;
                             segs += 2;
                             curved = true;
+                            part_curved = true;
                             continue;
                         }
                         _ => unreachable!(),
                     };
                     pts.extend(cubic(p, b1, b2, end));
+                    if let Some(l) = nodes.last_mut() {
+                        l.o = Some(b1);
+                    }
+                    nodes.push(BNode { p: end, i: Some(b2), o: None });
                     last_ctrl = Some(b2);
                     p = end;
                     segs += 2;
                     curved = true;
+                    part_curved = true;
                 }
                 if up == 'C' || up == 'S' {
                     // last_ctrl は最後の曲線のもの
@@ -618,9 +664,20 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
                                 f.reverse();
                             }
                             pts.extend(f.into_iter().skip(1));
+                            // パスにするときのために、円弧を 3 次ベジェ曲線に直しておく
+                            let cubics = if sweep { crate::geom::arc_to_cubics(c, r, s, e) } else { crate::geom::arc_to_cubics(c, r, e, s) };
+                            let k = cubics.len();
+                            for (j, (c1, c2, q)) in cubics.into_iter().enumerate() {
+                                if let Some(l) = nodes.last_mut() {
+                                    l.o = Some(c1);
+                                }
+                                nodes.push(BNode { p: if j + 1 == k { end } else { q }, i: Some(c2), o: None });
+                            }
                         }
                         None => {
-                            pts.extend(flatten_elliptic(p, end, a[0], a[1], a[2], large, sweep).into_iter().skip(1));
+                            let f = flatten_elliptic(p, end, a[0], a[1], a[2], large, sweep);
+                            nodes.extend(f.iter().skip(1).map(|q| bn(*q)));
+                            pts.extend(f.into_iter().skip(1));
                             match elliptic_lone(p, end, a[0], a[1], a[2], large, sweep) {
                                 // M + 楕円の円弧 1 本なら、楕円の円弧（start・end）として読む
                                 Some(le) if segs == 0 && pts.len() > 1 && lone_arc.is_none() && start.dist(p) < 1e-12 => {
@@ -646,26 +703,32 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
                 if pts.last().is_some_and(|l| l.dist(start) < 1e-9) && pts.len() > 1 {
                     pts.pop();
                 }
-                if arcs > 0 && !(lone_arc.is_some() && segs == 1) {
-                    notes.add("ほかの線とつながった円弧は折れ線で近似しました".into());
+                let bez = part_curved || (arcs > 0 && !(lone_arc.is_some() && segs == 1));
+                if bez && !part_curved {
+                    linked_arcs = true;
                 }
                 arcs = 0;
-                flush(&mut pts, &mut parts, true, &mut lone_arc, segs);
+                flush(&mut pts, &mut nodes, &mut parts, true, &mut lone_arc, segs, bez);
+                part_curved = false;
                 segs = 0;
                 p = start;
                 pts.push(p);
+                nodes.push(bn(p));
                 last_ctrl = None;
             }
             _ => notes.add(format!("path の命令 {cmd} は読めません")),
         }
     }
-    if arcs > 0 && !(lone_arc.is_some() && segs == 1) {
-        notes.add("ほかの線とつながった円弧は折れ線で近似しました".into());
+    let bez = part_curved || (arcs > 0 && !(lone_arc.is_some() && segs == 1));
+    if bez && !part_curved {
+        linked_arcs = true;
     }
-    flush(&mut pts, &mut parts, false, &mut lone_arc, segs);
-    // 円弧が他の線とつながったもの（近似した）
+    flush(&mut pts, &mut nodes, &mut parts, false, &mut lone_arc, segs, bez);
     if curved {
-        notes.add("曲線（C/S/Q/T）は折れ線で近似しました".into());
+        notes.add("曲線（C/S/Q/T）のある部分はパス（3 次ベジェ曲線）として読みました".into());
+    }
+    if linked_arcs {
+        notes.add("ほかの線とつながった円弧は、パスの曲線（3 次ベジェ）に直しました".into());
     }
     parts
 }
@@ -890,6 +953,20 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
                             let pts: Vec<P> = pts.iter().map(|p| tf.ap(*p)).collect();
                             ents.push(poly(&pts, closed));
                         }
+                        Part::Bez(ns, closed) => {
+                            // 変換（回転・傾きも）は、節点と取っ手に掛ければ曲線にもそのまま掛かる
+                            let num = |q: P| (r2(q.x), r2(q.y));
+                            let nodes = ns
+                                .iter()
+                                .map(|b| {
+                                    let (x, y) = num(tf.ap(b.p));
+                                    let (ix, iy) = b.i.map(|q| num(tf.ap(q))).unzip();
+                                    let (ox, oy) = b.o.map(|q| num(tf.ap(q))).unzip();
+                                    crate::recipe::Node { x, y, ix, iy, ox, oy }
+                                })
+                                .collect();
+                            ents.push(Entity { kind: "path".into(), paths: Some(vec![crate::recipe::SubPath { closed, nodes }]), ..Default::default() });
+                        }
                         Part::Arc(c0, r0, s0, e0) if tf_uniform_ortho(&tf) => {
                             // 回転・反転・一様な拡大: 端の点を写して角度を取り直す（反転なら向きが逆になるので入れ替える）
                             let c = tf.ap(c0);
@@ -989,6 +1066,7 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
                 "circle" => "circle",
                 "ellipse" => "ellipse",
                 "arc" => "arc",
+                "path" => "path",
                 _ => "polyline",
             };
             let want = attrs.get("id").filter(|_| n == 1 || i == 0);

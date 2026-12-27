@@ -105,10 +105,14 @@ fn path_arcs_and_curves() {
     let b = &r.entities[1];
     assert_eq!(b.kind, "arc");
     assert_eq!((lit(&b.start), lit(&b.end)), (180.0, 360.0));
-    // 曲線と、直線につながった円弧、傾いた楕円の円弧は折れ線
-    assert_eq!(r.entities[2].kind, "polyline");
-    assert!(r.entities[2].closed);
-    assert_eq!(r.entities[3].kind, "polyline");
+    // 曲線と、直線につながった円弧はパス（3 次ベジェ曲線）、傾いた楕円の円弧は折れ線
+    let c = &r.entities[2];
+    assert_eq!(c.kind, "path");
+    let sp = &c.paths.as_ref().unwrap()[0];
+    assert!(sp.closed);
+    assert_eq!(sp.nodes.len(), 2, "閉じた曲線: 始まりと終わりの節点を 1 つにまとめる");
+    assert_eq!((lit(&sp.nodes[0].ox), lit(&sp.nodes[0].oy), lit(&sp.nodes[1].ix), lit(&sp.nodes[1].iy)), (4.0, 10.0, 10.0, 10.0));
+    assert_eq!(r.entities[3].kind, "path");
     // 楕円の円弧 1 本（軸が縦横）は楕円の円弧: 中心 (6,2)、上半分（180° → 360°）
     let e = &r.entities[4];
     assert_eq!(e.kind, "ellipse");
@@ -131,14 +135,16 @@ fn path_arcs_and_curves() {
     let notes = im.notes.join("\n");
     assert!(notes.contains("曲線"), "{notes}");
     assert!(notes.contains("楕円の円弧"), "{notes}");
-    // 折れ線の点は円弧の上にある
-    let pts = r.entities[3].points.as_ref().unwrap();
-    for q in &pts[1..] {
-        let (x, y) = (lit(&Some(q[0].clone())), lit(&Some(q[1].clone())));
-        if x > 8.0 {
-            assert!((((x - 11.0).powi(2) + (y - 20.0).powi(2)).sqrt() - 3.0).abs() < 0.02, "({x},{y})");
-            assert!(y <= 20.0 + 1e-9, "時計回りなので上側");
-        }
+    assert!(notes.contains("円弧は、パスの曲線"), "{notes}");
+    // 直線につながった円弧: 曲線に直した形が、元の円弧の上にある（時計回りなので上側）
+    let ev = evaluate(r);
+    let Ok(ee) = &ev.entities[3] else { panic!() };
+    let flat = ee.geom.flatten(0.005);
+    let pts = &flat[0].0;
+    assert!(pts.iter().any(|q| (q.x - 11.0).abs() < 1e-3 && (q.y - 17.0).abs() < 1e-2), "てっぺん (11,17) を通る");
+    for q in pts.iter().filter(|q| q.x > 8.0) {
+        assert!(((q.dist(vmon_core::geom::p(11.0, 20.0))) - 3.0).abs() < 0.01, "({},{})", q.x, q.y);
+        assert!(q.y <= 20.0 + 1e-9);
     }
 }
 

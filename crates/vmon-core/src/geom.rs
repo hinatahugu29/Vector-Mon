@@ -110,19 +110,86 @@ pub enum Geom {
 }
 
 /// 輪郭の 1 区間。円弧は中心・半径・開始角と、符号付きの掃引角（度。正が時計回り）。
+/// パス（`type: "path"`）は、部分パスの始まり（`Move`）・3 次ベジェ曲線（`Cubic`）・
+/// 部分パスを閉じる（`Close`、閉じた先＝部分パスの始まりの点を持つ）も使う。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Seg {
     Line(P),
     Arc { c: P, r: f64, start: f64, sweep: f64 },
+    Cubic { c1: P, c2: P, to: P },
+    Move(P),
+    Close(P),
 }
 
 impl Seg {
     pub fn end(&self) -> P {
         match self {
-            Seg::Line(q) => *q,
+            Seg::Line(q) | Seg::Move(q) | Seg::Close(q) => *q,
             Seg::Arc { c, r, start, sweep } => polar(*c, *r, start + sweep),
+            Seg::Cubic { to, .. } => *to,
         }
     }
+}
+
+/// 点を順に通るなめらかな曲線（Catmull-Rom）の取っ手（入る側, 出る側）。開いた線の両端の外側は取っ手なし。
+pub fn smooth_handles(pts: &[P], closed: bool) -> Vec<(Option<P>, Option<P>)> {
+    let n = pts.len();
+    (0..n)
+        .map(|i| {
+            let prev = if i > 0 { Some(pts[i - 1]) } else if closed && n > 2 { Some(pts[n - 1]) } else { None };
+            let next = if i + 1 < n { Some(pts[i + 1]) } else if closed && n > 2 { Some(pts[0]) } else { None };
+            match (prev, next) {
+                (Some(a), Some(b)) => {
+                    let t = b.sub(a).scale(1.0 / 6.0);
+                    (Some(pts[i].sub(t)), Some(pts[i].add(t)))
+                }
+                _ => (None, None),
+            }
+        })
+        .collect()
+}
+
+/// 節点（位置・入る側・出る側の取っ手）をつないだ輪郭（パスの評価と、作図中の表示に使う）。
+pub fn bezier_segs(nodes: &[(P, Option<P>, Option<P>)], closed: bool, segs: &mut Vec<Seg>) {
+    let n = nodes.len();
+    let count = if closed { n } else { n.saturating_sub(1) };
+    for i in 0..count {
+        let (a, b) = (&nodes[i], &nodes[(i + 1) % n]);
+        segs.push(if a.2.is_some() || b.1.is_some() {
+            Seg::Cubic { c1: a.2.unwrap_or(a.0), c2: b.1.unwrap_or(b.0), to: b.0 }
+        } else {
+            Seg::Line(b.0)
+        });
+    }
+    if closed && n > 0 {
+        segs.push(Seg::Close(nodes[0].0));
+    }
+}
+
+/// 点を通るなめらかな曲線の形（作図中の表示用）。
+pub fn smooth_geom(pts: &[P], closed: bool) -> Option<Geom> {
+    let first = *pts.first()?;
+    let nodes: Vec<(P, Option<P>, Option<P>)> = pts.iter().zip(smooth_handles(pts, closed)).map(|(q, (i, o))| (*q, i, o)).collect();
+    let mut segs = Vec::new();
+    bezier_segs(&nodes, closed, &mut segs);
+    Some(Geom::Path { start: first, segs, closed: false, base: Box::new(Geom::Polyline { pts: pts.to_vec(), closed: false }) })
+}
+
+/// 3 次ベジェ曲線上の点（t = 0〜1）。
+pub fn cubic_at(a: P, c1: P, c2: P, b: P, t: f64) -> P {
+    let u = 1.0 - t;
+    let (k0, k1, k2, k3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+    p(k0 * a.x + k1 * c1.x + k2 * c2.x + k3 * b.x, k0 * a.y + k1 * c1.y + k2 * c2.y + k3 * b.y)
+}
+
+/// 3 次ベジェ曲線を折れ線にする（始点は含めない）。分割数は制御点の折れ線の長さと許容誤差から決める。
+pub fn cubic_points(a: P, c1: P, c2: P, b: P, tol: f64) -> Vec<P> {
+    let len = a.dist(c1) + c1.dist(c2) + c2.dist(b);
+    // 曲がり具合（制御点が弦から離れている量）で分割数を決める（√(d / 8tol) 程度で誤差が tol 以下）
+    let dev = c1.dist(a.add(b.sub(a).scale(1.0 / 3.0))).max(c2.dist(a.add(b.sub(a).scale(2.0 / 3.0))));
+    let n = if dev < 1e-9 { 1 } else { ((dev * 6.0 / tol.max(1e-6)).sqrt().ceil() as usize).clamp(2, 256) };
+    let n = if len < 1e-9 { 1 } else { n };
+    (1..=n).map(|i| cubic_at(a, c1, c2, b, i as f64 / n as f64)).collect()
 }
 
 fn polar(c: P, r: f64, deg: f64) -> P {
@@ -218,6 +285,16 @@ impl Geom {
                 "bottom" => Some(c.y + ry),
                 _ => None,
             },
+            // パス（type: "path"）の長さは曲線に沿って測る
+            (g @ Geom::Path { segs, .. }, "length") if segs.iter().any(|s| matches!(s, Seg::Cubic { .. } | Seg::Move(_) | Seg::Close(_))) => Some(
+                g.flatten(0.001)
+                    .iter()
+                    .map(|(pts, closed)| {
+                        let l: f64 = pts.windows(2).map(|w| w[0].dist(w[1])).sum();
+                        l + if *closed && pts.len() > 2 { pts[pts.len() - 1].dist(pts[0]) } else { 0.0 }
+                    })
+                    .sum(),
+            ),
             (Geom::Path { base, .. }, n) => base.derived_scalar(n),
             _ => None,
         }
@@ -241,12 +318,12 @@ impl Geom {
         }
     }
 
-    /// 内側を持つ図形か（円・楕円・矩形・閉じた折れ線・閉じた輪郭）。
+    /// 内側を持つ図形か（円・楕円・矩形・閉じた折れ線・閉じた輪郭・閉じた部分パスのあるパス）。
     pub fn is_closed(&self) -> bool {
-        matches!(
-            self,
-            Geom::Circle { .. } | Geom::Ellipse { .. } | Geom::Rect { .. } | Geom::Polyline { closed: true, .. } | Geom::Path { closed: true, .. }
-        )
+        match self {
+            Geom::Path { closed, segs, .. } => *closed || segs.iter().any(|s| matches!(s, Seg::Close(_))),
+            g => matches!(g, Geom::Circle { .. } | Geom::Ellipse { .. } | Geom::Rect { .. } | Geom::Polyline { closed: true, .. }),
+        }
     }
 
     /// 輪郭を折れ線へ近似する（表示・当たり判定・合成用）。`tol` は許容誤差（ワールド単位）。
@@ -284,14 +361,37 @@ impl Geom {
                 vec![(v, true)]
             }
             Geom::Path { start, segs, closed, .. } => {
+                // 部分パスごとに分ける（`Move` で次へ、`Close` で閉じる）
+                let mut out = Vec::new();
                 let mut v = vec![*start];
                 for s in segs {
+                    let last = *v.last().unwrap_or(start);
                     match s {
                         Seg::Line(q) => v.push(*q),
                         Seg::Arc { c, r, start, sweep } => v.extend(arc_points(*c, *r, *start, start + sweep, tol).into_iter().skip(1)),
+                        Seg::Cubic { c1, c2, to } => v.extend(cubic_points(last, *c1, *c2, *to, tol)),
+                        Seg::Move(q) => {
+                            if v.len() >= 2 {
+                                out.push((std::mem::take(&mut v), false));
+                            }
+                            v = vec![*q];
+                        }
+                        Seg::Close(q) => {
+                            // 閉じる点（始まり）と同じ点で終わっていれば、重ねない
+                            if v.len() > 1 && v.last().is_some_and(|l| l.dist(*q) < 1e-9) {
+                                v.pop();
+                            }
+                            if v.len() >= 2 {
+                                out.push((std::mem::take(&mut v), true));
+                            }
+                            v = vec![*q];
+                        }
                     }
                 }
-                vec![(v, *closed)]
+                if v.len() >= 2 {
+                    out.push((v, *closed));
+                }
+                out
             }
         }
     }
@@ -313,11 +413,16 @@ impl Geom {
         match self {
             Geom::Circle { c, r } => q.dist(*c) <= *r,
             Geom::Line { .. } | Geom::Arc { .. } => false,
-            Geom::Polyline { closed: false, .. } | Geom::Path { closed: false, .. } => false,
+            Geom::Polyline { closed: false, .. } => false,
+            Geom::Path { .. } if !self.is_closed() => false,
+            // 閉じた輪郭がいくつあっても、偶数回なら外（穴の中）とする
             _ => self
                 .flatten(0.05)
                 .iter()
-                .any(|(pts, _)| point_in_polygon(pts, q)),
+                .filter(|(pts, closed)| *closed && point_in_polygon(pts, q))
+                .count()
+                % 2
+                == 1,
         }
     }
 }

@@ -525,3 +525,91 @@ fn ellipses_and_polygons_move_and_duplicate_with_offset() {
     assert_eq!(r.entities[3].cx, Some(Num::Lit(16.0)));
     assert_ne!(r.entities[2].id, "e");
 }
+
+#[test]
+fn paths_with_bezier_curves_draw_export_and_edit() {
+    use vmon_core::edit::{drag_handle, handles, move_entity};
+    // 部分パス 2 つ: 取っ手のある閉じた曲線（葉）と、直線だけの開いた線
+    let mut r = recipe(
+        r#"{ "id": "leaf", "type": "path", "paths": [
+              { "closed": true, "nodes": [
+                  { "x": 6, "y": 18, "ix": 14, "iy": 18, "ox": 6, "oy": 10 },
+                  { "x": 18, "y": 6, "ix": 10, "iy": 6, "ox": 18, "oy": 14 } ] },
+              { "nodes": [ { "x": 2, "y": 2 }, { "x": "$r", "y": 2 } ] } ] }"#,
+    );
+    assert!(errors(&r).is_empty(), "{:?}", errors(&r));
+    let g = geom(&r, 0);
+    assert!(g.is_closed(), "閉じた部分パスがあれば内側を持つ");
+    assert!(g.contains(p(12.0, 12.0)) && !g.contains(p(3.0, 3.0)), "葉の中だけが内側");
+    let flat = g.flatten(0.01);
+    assert_eq!(flat.len(), 2, "部分パスごとに分かれる");
+    assert!(flat[0].1 && !flat[1].1);
+    let svg = to_svg(&evaluate(&r), "");
+    assert!(svg.contains("M6 18 C6 10 10 6 18 6 C18 14 14 18 6 18 Z M2 2 L6 2"), "{svg}");
+    assert!(geom_path(&g).is_some());
+    // 長さは曲線に沿って測る（直線部分は 4）
+    let len = g.derived_scalar("length").unwrap();
+    assert!(len > 4.0 + 2.0 * 12.0 * std::f64::consts::SQRT_2, "{len}");
+    // JSON の往復
+    let back = Recipe::from_json_str(&r.to_json_pretty()).unwrap();
+    assert_eq!(back.entities[0], r.entities[0]);
+
+    // 代表点: 節点（通し番号）と取っ手
+    let ev = evaluate(&r);
+    let hs = handles(&r, &ev, 0);
+    let names: Vec<&str> = hs.iter().map(|h| h.name.as_str()).collect();
+    assert_eq!(names, ["p0", "in0", "out0", "p1", "in1", "out1", "p2", "p3"]);
+    assert_eq!(hs.iter().find(|h| h.name == "p3").unwrap().locked, ["paths.1.1.x"], "式の項目は固定");
+    // 節点を動かすと取っ手も一緒に動く
+    let p0 = hs.iter().find(|h| h.name == "p0").unwrap();
+    drag_handle(&mut r, &ev, p0, p(7.0, 19.0), Some(0.5));
+    let n0 = &r.entities[0].paths.as_ref().unwrap()[0].nodes[0];
+    assert_eq!((n0.x.clone(), n0.ox.clone(), n0.iy.clone()), (Num::Lit(7.0), Some(Num::Lit(7.0)), Some(Num::Lit(19.0))));
+    // 取っ手だけを動かす
+    let ev = evaluate(&r);
+    let out1 = handles(&r, &ev, 0).into_iter().find(|h| h.name == "out1").unwrap();
+    drag_handle(&mut r, &ev, &out1, p(20.0, 16.0), None);
+    assert_eq!(r.entities[0].paths.as_ref().unwrap()[0].nodes[1].oy, Some(Num::Lit(16.0)));
+    // 全体を動かす（式の項目は動かさずに知らせる）
+    let ev = evaluate(&r);
+    let res = move_entity(&mut r, &ev, 0, p(1.0, 0.0), None);
+    assert_eq!(r.entities[0].paths.as_ref().unwrap()[0].nodes[1].x, Num::Lit(19.0));
+    assert_eq!(res.blocked, ["paths.1.1.x"]);
+
+    // 書き間違い
+    let mut bad = r.clone();
+    bad.entities[0].paths.as_mut().unwrap()[1].nodes.pop();
+    assert!(errors(&bad).iter().any(|e| e.contains("paths[1]")), "{:?}", errors(&bad));
+    let mut bad = r.clone();
+    bad.entities[0].paths.as_mut().unwrap()[0].nodes[0].iy = None;
+    assert!(errors(&bad).iter().any(|e| e.contains("ix, iy")), "{:?}", errors(&bad));
+    // 「図形を追加」の既定
+    let e = Entity::new_default("path", "p".into());
+    let mut r2 = recipe("");
+    r2.entities.push(e);
+    assert!(errors(&r2).is_empty(), "{:?}", errors(&r2));
+    assert!(geom(&r2, 0).contains(p(12.0, 12.0)));
+}
+
+#[test]
+fn smoothing_and_straightening_a_path() {
+    use vmon_core::edit::{smooth_path, smooth_path_entity, straighten_path};
+    let mut r = recipe("");
+    r.entities.push(smooth_path_entity("c".into(), &[p(2.0, 12.0), p(12.0, 2.0), p(22.0, 12.0)], false));
+    let n = &r.entities[0].paths.as_ref().unwrap()[0].nodes;
+    // 開いた線の両端は取っ手なし、中の点は前後の向き（水平）
+    assert!(n[0].ox.is_none() && n[2].ix.is_none());
+    assert_eq!((n[1].ix.clone(), n[1].oy.clone()), (Some(Num::lit(12.0 - 20.0 / 6.0)), Some(Num::Lit(2.0))));
+    straighten_path(&mut r, 0);
+    assert!(r.entities[0].paths.as_ref().unwrap()[0].nodes.iter().all(|n| n.ix.is_none() && n.ox.is_none()));
+    assert!(to_svg(&evaluate(&r), "").contains("M2 12 L12 2 L22 12"));
+    // 式の取っ手は残す
+    r.entities[0].paths.as_mut().unwrap()[0].nodes[1].ix = Some(Num::Expr("$r".into()));
+    r.entities[0].paths.as_mut().unwrap()[0].nodes[1].iy = Some(Num::Lit(2.0));
+    let ev = evaluate(&r);
+    assert_eq!(smooth_path(&mut r, &ev, 0), 3);
+    let n = &r.entities[0].paths.as_ref().unwrap()[0].nodes;
+    assert_eq!(n[1].ix, Some(Num::Expr("$r".into())));
+    assert!(n[1].ox.is_some());
+    assert!(outline(&evaluate(&r), 0.05).contour_count() >= 1, "線の輪郭にもできる");
+}

@@ -722,7 +722,7 @@ impl VectorMonApp {
             let (tool, dup, nudge) = ctx.input_mut(|i| {
                 use crate::canvas::Tool;
                 let none = egui::Modifiers::NONE;
-                let tool = [(egui::Key::V, Tool::Select), (egui::Key::L, Tool::Line), (egui::Key::R, Tool::Rect), (egui::Key::C, Tool::Circle), (egui::Key::E, Tool::Ellipse), (egui::Key::G, Tool::Polygon), (egui::Key::S, Tool::Star), (egui::Key::P, Tool::Polyline), (egui::Key::A, Tool::Arc3)]
+                let tool = [(egui::Key::V, Tool::Select), (egui::Key::L, Tool::Line), (egui::Key::R, Tool::Rect), (egui::Key::C, Tool::Circle), (egui::Key::E, Tool::Ellipse), (egui::Key::G, Tool::Polygon), (egui::Key::S, Tool::Star), (egui::Key::P, Tool::Polyline), (egui::Key::A, Tool::Arc3), (egui::Key::B, Tool::Curve)]
                     .into_iter()
                     .find(|(k, _)| i.consume_key(none, *k))
                     .map(|(_, t)| t);
@@ -745,7 +745,7 @@ impl VectorMonApp {
                 self.canvas.tool = t;
                 self.canvas.clicks.clear();
             }
-            if self.canvas.tool == crate::canvas::Tool::Polyline
+            if matches!(self.canvas.tool, crate::canvas::Tool::Polyline | crate::canvas::Tool::Curve)
                 && !self.canvas.clicks.is_empty()
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
             {
