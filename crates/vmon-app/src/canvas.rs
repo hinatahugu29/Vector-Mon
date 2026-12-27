@@ -772,7 +772,9 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                             *last = move_entity(&mut r, start_ev, *entity, dd, None);
                             for &j in group.iter() {
                                 let one = move_entity(&mut r, start_ev, j, dd, None);
-                                last.blocked.extend(one.blocked);
+                                // ほかの図形の項目は「id:項目」で持つ（知らせで図形ごとに分けるため）
+                                let jid = start.entities.get(j).map(|e| e.id.as_str()).unwrap_or("?");
+                                last.blocked.extend(one.blocked.into_iter().map(|k| format!("{jid}:{k}")));
                             }
                         }
                         Some(r)
@@ -842,13 +844,25 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         };
         if moved {
             let id = app.recipe.entities.get(entity).map(|e| e.id.clone()).unwrap_or_default();
-            let mut blocked = last.blocked.clone();
-            blocked.dedup();
-            let blocked_msg = (!blocked.is_empty()).then(|| {
-                format!(
-                    "「{id}」の {} は式で決まっているため動かしていません（インスペクタの「数値に固定」で外せます）",
-                    blocked.join(", ")
-                )
+            // 図形ごとに分ける（まとめて動かしたほかの図形の項目は「id:項目」）
+            let mut by_id: Vec<(String, Vec<String>)> = Vec::new();
+            for b in &last.blocked {
+                let (eid, key) = match b.split_once(':') {
+                    Some((e, k)) => (e.to_string(), k.to_string()),
+                    None => (id.clone(), b.clone()),
+                };
+                match by_id.iter_mut().find(|(e, _)| *e == eid) {
+                    Some((_, keys)) => {
+                        if !keys.contains(&key) {
+                            keys.push(key);
+                        }
+                    }
+                    None => by_id.push((eid, vec![key])),
+                }
+            }
+            let blocked_msg = (!by_id.is_empty()).then(|| {
+                let parts: Vec<String> = by_id.iter().map(|(e, keys)| format!("「{e}」の {}", keys.join(", "))).collect();
+                format!("{} は式で決まっているため動かしていません（インスペクタの「数値に固定」で外せます）", parts.join(" / "))
             });
             if let Some(m) = &blocked_msg {
                 app.set_status(false, m.clone());
@@ -1175,6 +1189,19 @@ mod tests {
         // 何もないところをクリックすると選択が外れる
         drag(&mut app, p(1.0, 22.0), p(1.0, 22.0), false);
         assert!(app.selection().is_empty());
+    }
+
+    #[test]
+    fn group_move_names_each_shape_with_fixed_fields() {
+        let mut app = app_with(
+            r#"{ "id": "a", "type": "circle", "cx": 6, "cy": 6, "r": 2 },
+               { "id": "b", "type": "line", "x1": "@a.cx", "y1": 12, "x2": 14, "y2": 12 }"#,
+        );
+        app.set_selection(&[0, 1], None);
+        drag(&mut app, p(6.0, 8.0), p(8.0, 8.0), false);
+        let (ok, msg, _) = app.status.clone().expect("知らせが出る");
+        assert!(!ok && msg.contains("「b」の x1") && !msg.contains("「a」の"), "{msg}");
+        assert_eq!(lit(&app.recipe.entities[1].x2), 16.0, "数値の項目は一緒に動く");
     }
 
     #[test]
