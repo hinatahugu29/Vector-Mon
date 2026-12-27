@@ -353,3 +353,77 @@ pub fn sheet_png(rows: &[&Evaluation], sizes: &[u32], cell: u32) -> Result<Vec<u
     }
     sheet.encode_png().map_err(|e| format!("PNG の作成に失敗しました: {e}"))
 }
+
+/// 違いの絵の色: 両方にある所（灰）、前だけ（消えた・赤）、後だけ（増えた・緑）、色だけ変わった所（黄）。
+pub const DIFF_SAME: [u8; 3] = [156, 163, 175];
+pub const DIFF_REMOVED: [u8; 3] = [239, 68, 68];
+pub const DIFF_ADDED: [u8; 3] = [34, 197, 94];
+pub const DIFF_RECOLORED: [u8; 3] = [234, 179, 8];
+
+/// 同じ大きさの 2 つの絵（RGBA、premultiplied）の違いを色で示す絵（premultiplied）と、違う画素の数を返す。
+/// 覆う割合（アルファ）の差を「消えた」「増えた」に、両方が覆う所で色が目に見えて違えば「色が変わった」にする。
+/// 差が 1/16 未満の画素は違うと数えない（線の端のにじみの揺れを拾わないため）。
+pub fn diff_rgba(before: &[u8], after: &[u8]) -> (Vec<u8>, usize) {
+    let n = before.len().min(after.len()) / 4;
+    let mut out = vec![0u8; n * 4];
+    let mut changed = 0;
+    let unpremul = |px: &[u8]| -> [f64; 3] {
+        let a = px[3] as f64;
+        if a == 0.0 { [0.0; 3] } else { [px[0] as f64 / a, px[1] as f64 / a, px[2] as f64 / a] }
+    };
+    for i in 0..n {
+        let (b, a) = (&before[i * 4..i * 4 + 4], &after[i * 4..i * 4 + 4]);
+        let (ab, aa) = (b[3] as f64 / 255.0, a[3] as f64 / 255.0);
+        let common = ab.min(aa);
+        let removed = (ab - aa).max(0.0);
+        let added = (aa - ab).max(0.0);
+        let (cb, ca) = (unpremul(b), unpremul(a));
+        let color_diff = (0..3).map(|k| (cb[k] - ca[k]).abs()).fold(0.0, f64::max);
+        let recolored = common > 0.0 && color_diff > 0.1;
+        let same_col = if recolored { DIFF_RECOLORED } else { DIFF_SAME };
+        let mut px = [0.0f64; 3];
+        for k in 0..3 {
+            px[k] = same_col[k] as f64 * common + DIFF_REMOVED[k] as f64 * removed + DIFF_ADDED[k] as f64 * added;
+        }
+        let alpha = ab.max(aa);
+        out[i * 4..i * 4 + 4].copy_from_slice(&[px[0].round() as u8, px[1].round() as u8, px[2].round() as u8, (alpha * 255.0).round() as u8]);
+        if removed.max(added) >= 1.0 / 16.0 || (recolored && common >= 1.0 / 16.0) {
+            changed += 1;
+        }
+    }
+    (out, changed)
+}
+
+#[cfg(test)]
+mod diff_tests {
+    use super::*;
+
+    fn px(rgb: [u8; 3], a: u8) -> [u8; 4] {
+        let m = |c: u8| (c as u32 * a as u32 / 255) as u8;
+        [m(rgb[0]), m(rgb[1]), m(rgb[2]), a]
+    }
+
+    #[test]
+    fn diff_marks_removed_added_recolored_and_same() {
+        let black = [17, 24, 39];
+        let before: Vec<u8> = [px(black, 255), px(black, 255), [0; 4], px(black, 255), px(black, 250)].concat();
+        let after: Vec<u8> = [px(black, 255), [0; 4], px(black, 255), px([220, 38, 38], 255), px(black, 255)].concat();
+        let (d, changed) = diff_rgba(&before, &after);
+        let at = |i: usize| [d[i * 4], d[i * 4 + 1], d[i * 4 + 2], d[i * 4 + 3]];
+        assert_eq!(at(0), [DIFF_SAME[0], DIFF_SAME[1], DIFF_SAME[2], 255]);
+        assert_eq!(at(1), [DIFF_REMOVED[0], DIFF_REMOVED[1], DIFF_REMOVED[2], 255]);
+        assert_eq!(at(2), [DIFF_ADDED[0], DIFF_ADDED[1], DIFF_ADDED[2], 255]);
+        assert_eq!(at(3), [DIFF_RECOLORED[0], DIFF_RECOLORED[1], DIFF_RECOLORED[2], 255]);
+        // にじみ程度の差（5/255）は数えない
+        assert_eq!(changed, 3);
+    }
+
+    #[test]
+    fn identical_pictures_have_no_changes() {
+        let ev = crate::evaluate(&crate::Recipe::from_json_str(crate::samples::SAMPLES[0].1).unwrap());
+        let opts = RenderOptions { foreground: SHEET_LIGHT.1, background: None };
+        let a = render_icon(&ev, 48, &opts).unwrap();
+        let (_, changed) = diff_rgba(a.data(), a.data());
+        assert_eq!(changed, 0);
+    }
+}

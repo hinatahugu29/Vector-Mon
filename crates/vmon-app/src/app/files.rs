@@ -464,7 +464,7 @@ impl VectorMonApp {
                     self.set_status(true, "今のレシピと違いはありません");
                 } else {
                     let n = changes.len();
-                    self.review = Some(Review { accept: vec![true; n], changes, new: r });
+                    self.review = Some(Review { accept: vec![true; n], changes, new: r, pics: None });
                     self.set_status(true, format!("違いが {n} か所あります。取り込む変更を選んでください"));
                 }
                 true

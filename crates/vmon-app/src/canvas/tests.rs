@@ -804,3 +804,43 @@ fn adding_a_linear_array_starts_with_three_rows() {
     app.undo();
     assert!(app.recipe.modifiers.is_empty());
 }
+
+#[test]
+fn review_preview_shows_what_the_chosen_changes_do() {
+    let mut app = app_with(
+        r#"{ "id": "a", "type": "circle", "cx": 12, "cy": 12, "r": 4 },
+           { "id": "b", "type": "line", "x1": 4, "y1": 20, "x2": 20, "y2": 20 }"#,
+    );
+    // AI の返答: 円を大きく、線を傾け、線を水平にする拘束を足す（満たしていない）
+    let reply = r#"{ "format": "vector-mon/recipe", "version": 1, "canvas": { "width": 24, "height": 24 },
+        "entities": [{ "id": "a", "type": "circle", "cx": 12, "cy": 12, "r": 8 },
+                     { "id": "b", "type": "line", "x1": 4, "y1": 20, "x2": 20, "y2": 17 }],
+        "constraints": [{ "type": "horizontal", "a": "b" }] }"#;
+    assert!(app.review_text(reply));
+    let rv = app.review.as_mut().unwrap();
+    assert!(rv.changes.len() >= 3, "{:?}", rv.changes);
+
+    // 何も選ばなければ見た目も数も変わらない
+    rv.accept.iter_mut().for_each(|a| *a = false);
+    let (b, a, d, s) = rv.preview(&app.recipe, &app.ev, 48);
+    assert_eq!(b, a);
+    assert!(d.is_some());
+    assert_eq!(s.changed.map(|c| c.0), Some(0));
+    assert_eq!((s.errors, s.violated), ((0, 0), (0, 0)));
+
+    // 全部選ぶと、絵が変わり、満たしていない拘束が増える
+    rv.accept.iter_mut().for_each(|a| *a = true);
+    let (_, _, _, s) = rv.preview(&app.recipe, &app.ev, 48);
+    let (n, total) = s.changed.unwrap();
+    assert!(n > 0 && total == 48 * 48);
+    assert_eq!(s.violated, (0, 1), "{s:?}");
+
+    // キャンバスの大きさが変わるときは違いの絵を作らない
+    let wide = reply.replace(r#""width": 24"#, r#""width": 32"#);
+    app.review = None;
+    assert!(app.review_text(&wide));
+    let rv = app.review.as_ref().unwrap();
+    let (b, a, d, s) = rv.preview(&app.recipe, &app.ev, 48);
+    assert_ne!(b.1, a.1);
+    assert!(d.is_none() && s.changed.is_none());
+}

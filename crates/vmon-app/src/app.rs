@@ -568,5 +568,64 @@ pub struct Review {
     pub new: Recipe,
     pub changes: Vec<vmon_core::merge::Change>,
     pub accept: Vec<bool>,
+    /// 取り込む前と後の絵（`accept` が変わったときだけ作り直す）。
+    pub pics: Option<ReviewPics>,
+}
+
+/// 取り込みの前後比較の絵と要約。
+pub struct ReviewPics {
+    /// どの印のときに作ったか。
+    pub accept: Vec<bool>,
+    pub before: egui::TextureHandle,
+    pub after: egui::TextureHandle,
+    /// キャンバスの大きさが変わるときは作らない。
+    pub diff: Option<egui::TextureHandle>,
+    pub summary: ReviewSummary,
+}
+
+/// 前後比較の数の要約（絵を除いたもの）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReviewSummary {
+    /// 違う画素の数と、全体の画素の数（違いの絵を作れないときは None）。
+    pub changed: Option<(usize, usize)>,
+    /// 取り込んだ後のエラーと満たしていない拘束の数（前の数も並べる）。
+    pub errors: (usize, usize),
+    pub violated: (usize, usize),
+}
+
+/// 比較の絵（premultiplied RGBA と大きさ）。
+pub type Rgba = (Vec<u8>, [usize; 2]);
+
+impl Review {
+    /// 選んだ変更を取り込んだ後の絵を、今の絵と並べて作る。`px` は長辺のピクセル数。
+    /// 返すのは（前, 後, 違い）の絵と要約。背景は透明で、前景は明るい背景向けの色。
+    pub fn preview(&self, old: &Recipe, ev: &vmon_core::Evaluation, px: u32) -> (Rgba, Rgba, Option<Rgba>, ReviewSummary) {
+        use vmon_core::constraints::ConstraintState;
+        use vmon_core::render::{RenderOptions, diff_rgba, render_icon};
+        let merged = vmon_core::merge::merge(old, &self.new, &self.changes, &self.accept);
+        let after_ev = vmon_core::evaluate(&merged);
+        let pic = |ev: &vmon_core::Evaluation| -> Rgba {
+            let opts = RenderOptions { foreground: FG_ON_LIGHT, background: ev.background };
+            match render_icon(ev, px, &opts) {
+                Some(pm) => {
+                    let size = [pm.width() as usize, pm.height() as usize];
+                    (pm.take(), size)
+                }
+                None => (vec![0; 4], [1, 1]),
+            }
+        };
+        let (b, a) = (pic(ev), pic(&after_ev));
+        let diff = (b.1 == a.1).then(|| {
+            let (d, n) = diff_rgba(&b.0, &a.0);
+            ((d, b.1), n)
+        });
+        let violated = |ev: &vmon_core::Evaluation| ev.constraints.iter().filter(|c| c.state == ConstraintState::Violated).count();
+        let summary = ReviewSummary {
+            changed: diff.as_ref().map(|(_, n)| (*n, b.1[0] * b.1[1])),
+            errors: (ev.error_count(), after_ev.error_count()),
+            violated: (violated(ev), violated(&after_ev)),
+        };
+        (b, a, diff.map(|(d, _)| d), summary)
+    }
 }
 

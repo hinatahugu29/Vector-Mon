@@ -263,12 +263,30 @@ impl VectorMonApp {
     }
 
     pub(crate) fn review_window(&mut self, ctx: &egui::Context) {
+        // 前後比較の絵は、印が変わったときだけ作り直す
+        if let Some(rv) = self.review.as_ref()
+            && rv.pics.as_ref().is_none_or(|p| p.accept != rv.accept)
+        {
+            let px = (REVIEW_PIC * ctx.pixels_per_point()).round().clamp(32.0, 1024.0) as u32;
+            let (b, a, d, summary) = rv.preview(&self.recipe, &self.ev, px);
+            let tex = |name: &str, (data, size): Rgba| {
+                ctx.load_texture(name, egui::ColorImage::from_rgba_premultiplied(size, &data), egui::TextureOptions::LINEAR)
+            };
+            let pics = ReviewPics {
+                accept: rv.accept.clone(),
+                before: tex("review_before", b),
+                after: tex("review_after", a),
+                diff: d.map(|d| tex("review_diff", d)),
+                summary,
+            };
+            self.review.as_mut().unwrap().pics = Some(pics);
+        }
         let Some(rv) = self.review.as_mut() else { return };
         let mut open = true;
         let mut action: Option<&str> = None;
         egui::Window::new("AI の返答を取り込む")
             .open(&mut open)
-            .default_size([560.0, 480.0])
+            .default_size([560.0, 640.0])
             .resizable(true)
             .show(ctx, |ui| {
                 ui.label("今のレシピとの違いです。取り込む変更に印を付けてください（取り込んだあとも元に戻すで取り消せます）。");
@@ -283,7 +301,7 @@ impl VectorMonApp {
                     ui.label(RichText::new(format!("{n} / {} を選択", rv.accept.len())).color(COLOR_DIM));
                 });
                 ui.separator();
-                egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
                     egui::Grid::new("review_grid").num_columns(3).striped(true).show(ui, |ui| {
                         for (c, a) in rv.changes.iter().zip(rv.accept.iter_mut()) {
                             let col = match c.kind {
@@ -303,6 +321,11 @@ impl VectorMonApp {
                     });
                 });
                 ui.label(RichText::new("拘束とモディファイアは一覧ごと置き換えます。削除した図形を参照している拘束は、取り込んだあと診断に出ます。").color(COLOR_DIM).small());
+                ui.separator();
+                if let Some(p) = &rv.pics {
+                    review_pics(ui, p);
+                }
+                ui.separator();
                 ui.horizontal(|ui| {
                     if ui.button(RichText::new("選んだ変更を取り込む").strong()).clicked() {
                         action = Some("merge");
@@ -315,6 +338,9 @@ impl VectorMonApp {
                     }
                 });
             });
+        if rv.pics.as_ref().is_some_and(|p| p.accept != rv.accept) {
+            ctx.request_repaint();
+        }
         if !open {
             action = Some("cancel");
         }
@@ -367,4 +393,59 @@ impl VectorMonApp {
             self.import_notes.clear();
         }
     }
+}
+
+/// 前後比較の絵の大きさ（長辺、画面の単位）。
+const REVIEW_PIC: f32 = 144.0;
+
+/// 取り込む前・後・違いの絵を並べ、数の要約を添える。
+fn review_pics(ui: &mut egui::Ui, p: &ReviewPics) {
+    use vmon_core::render::{DIFF_ADDED, DIFF_RECOLORED, DIFF_REMOVED};
+    let rgb = |c: [u8; 3]| egui::Color32::from_rgb(c[0], c[1], c[2]);
+    let paper = egui::Color32::from_rgb(BG_LIGHT[0], BG_LIGHT[1], BG_LIGHT[2]);
+    let pic = |ui: &mut egui::Ui, title: &str, tex: &egui::TextureHandle| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new(title).strong());
+            let size = tex.resolution_vec2() / tex.resolution_vec2().max_elem() * REVIEW_PIC;
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            ui.painter().rect_filled(rect, 0.0, paper);
+            ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+            ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0, egui::Color32::from_gray(110)), egui::StrokeKind::Outside);
+        });
+    };
+    ui.horizontal_top(|ui| {
+        pic(ui, "今", &p.before);
+        pic(ui, "取り込んだ後", &p.after);
+        if let Some(d) = &p.diff {
+            pic(ui, "違い", d);
+        }
+    });
+    let s = &p.summary;
+    ui.horizontal_wrapped(|ui| {
+        match s.changed {
+            Some((0, _)) => {
+                ui.label("見た目は変わりません");
+            }
+            Some((n, total)) => {
+                ui.label(format!("違う画素 {:.1}%", n as f64 * 100.0 / total.max(1) as f64));
+                ui.colored_label(rgb(DIFF_REMOVED), "■ 消える");
+                ui.colored_label(rgb(DIFF_ADDED), "■ 増える");
+                ui.colored_label(rgb(DIFF_RECOLORED), "■ 色が変わる");
+            }
+            None => {
+                ui.label("キャンバスの大きさが変わるので、違いの絵は出しません");
+            }
+        }
+    });
+    let count = |label: &str, (before, after): (usize, usize)| {
+        let text = if before == after { format!("{label} {after}") } else { format!("{label} {before} → {after}") };
+        (text, after > before, after < before)
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("取り込んだ後:").color(COLOR_DIM));
+        for (text, worse, better) in [count("エラー", s.errors), count("満たしていない拘束", s.violated)] {
+            let col = if worse { COLOR_BAD } else if better { COLOR_OK } else { COLOR_DIM };
+            ui.colored_label(col, text);
+        }
+    });
 }
