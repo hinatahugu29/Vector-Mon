@@ -197,6 +197,10 @@ impl VectorMonApp {
                     ui.close();
                     self.export_png();
                 }
+                if ui.button("PNG をコピー").clicked() {
+                    ui.close();
+                    self.copy_png(ctx);
+                }
             });
             ui.menu_button("編集", |ui| {
                 if ui.add_enabled(self.history.can_undo(), egui::Button::new("元に戻す  Ctrl+Z")).clicked() {

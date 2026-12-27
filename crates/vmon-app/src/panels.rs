@@ -440,6 +440,9 @@ pub fn right_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Contex
         if ui.button("PNG を書き出す...").clicked() {
             app.export_png();
         }
+        if ui.button("PNG をコピー").on_hover_text("書き出しと同じ PNG（右の大きさ）を画像としてクリップボードへ。背景は透明です（背景色を決めたレシピはその色）").clicked() {
+            app.copy_png(ctx);
+        }
         egui::ComboBox::from_id_salt("png_size")
             .selected_text(format!("{} px", app.settings.png_size))
             .show_ui(ui, |ui| {

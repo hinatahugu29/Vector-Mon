@@ -284,6 +284,19 @@ impl VectorMonApp {
         }
     }
 
+    /// 書き出しと同じ PNG（大きさ・背景・色）を画像としてクリップボードへ。
+    pub fn copy_png(&mut self, ctx: &egui::Context) {
+        let fg = if self.settings.dark_canvas { FG_ON_DARK } else { FG_ON_LIGHT };
+        let opts = RenderOptions::from_eval(&self.ev, fg);
+        match vmon_core::render::render_icon(&self.ev, self.settings.png_size, &opts) {
+            Some(pm) => {
+                ctx.copy_image(egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data()));
+                self.set_status(true, format!("PNG（{} px）をクリップボードへコピーしました", self.settings.png_size));
+            }
+            None => self.set_status(false, "PNG を作れません"),
+        }
+    }
+
     pub fn copy_svg(&mut self, ctx: &egui::Context) {
         ctx.copy_text(to_svg(&self.ev, &self.recipe.name));
         self.set_status(true, "SVG をクリップボードへコピーしました");
