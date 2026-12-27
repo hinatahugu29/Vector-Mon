@@ -1128,6 +1128,51 @@ mod tests {
         }
     }
 
+    /// 速いクリック: 押すと離すが同じ一コマに入る（`moved_first` なら、その前のコマでカーソルを動かしておく）。
+    fn quick_click(app: &mut VectorMonApp, a: P, moved_first: bool) {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let mut area = Rect::NOTHING;
+        let (w, h) = (app.ev.width as f32, app.ev.height as f32);
+        let mut sa = Pos2::ZERO;
+        for frame in 0..5 {
+            let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let ev = &mut input.events;
+            match frame {
+                1 if moved_first => ev.push(egui::Event::PointerMoved(sa)),
+                2 => {
+                    if !moved_first {
+                        ev.push(egui::Event::PointerMoved(sa));
+                    }
+                    ev.push(egui::Event::PointerButton { pos: sa, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
+                    ev.push(egui::Event::PointerButton { pos: sa, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
+                }
+                _ => {}
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                area = ui.available_rect_before_wrap();
+                show_canvas(app, ui);
+            });
+            out.textures_delta.clear();
+            if frame == 0 {
+                let scale = (area.width() / w).min(area.height() / h) * 0.88;
+                let origin = area.center() - vec2(w, h) * scale / 2.0;
+                sa = pos2(origin.x + a.x as f32 * scale, origin.y + a.y as f32 * scale);
+            }
+        }
+    }
+
+    #[test]
+    fn quick_clicks_place_points() {
+        for moved_first in [true, false] {
+            let mut app = app_with("");
+            app.canvas.tool = Tool::Curve;
+            quick_click(&mut app, p(4.0, 4.0), moved_first);
+            quick_click(&mut app, p(10.0, 6.0), moved_first);
+            assert_eq!(app.canvas.clicks.len(), 2, "moved_first={moved_first}");
+        }
+    }
+
     fn lit(n: &Option<Num>) -> f64 {
         match n {
             Some(Num::Lit(v)) => *v,

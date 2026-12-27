@@ -1259,10 +1259,11 @@ impl eframe::App for VectorMonApp {
                     ui.monospace(format!("x {:>6.2}  y {:>6.2}", w.x, w.y));
                     ui.separator();
                 }
-                if let Some((ok, msg, at)) = &self.status {
-                    if at.elapsed() < Duration::from_secs(12) {
-                        ui.colored_label(if *ok { COLOR_OK } else { COLOR_BAD }, msg);
-                    }
+                // 知らせは 12 秒だけ出し、そのあとは操作のヒントに戻す
+                if let Some((ok, msg, at)) = &self.status
+                    && at.elapsed() < Duration::from_secs(12)
+                {
+                    ui.colored_label(if *ok { COLOR_OK } else { COLOR_BAD }, msg);
                 } else {
                     ui.label("ホイール: ズーム / 中ボタン・Space+ドラッグ: パン / Alt: スナップ・吸着なし / Ctrl+ドラッグ: 縦横・45° に固定 / 緑の輪: ほかの図形の点に吸着 / 橙の点は式で決まる軸（動かない） / Shift+ドラッグ: 式のパラメータを調整");
                 }
