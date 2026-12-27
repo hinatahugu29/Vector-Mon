@@ -16,7 +16,7 @@ Grid-Mon（グリッドとレシピ JSON でロゴを作る）の兄弟アプリ
 | `crates/vmon-app` | egui デスクトップ UI（`vector-mon.exe`） |
 | `crates/vmon-cli` | 検査と書き出しの最小 CLI（`vector-mon-cli.exe`） |
 
-依存: eframe/egui 0.38.1、tiny-skia 0.12、rfd 0.18、arboard 3、serde / serde_json（ここまで Grid-Mon と同じ）、i_overlay 9.5（輪郭の合成用）。ライセンスは tiny-skia が BSD-3-Clause、rfd が MIT、ほかは MIT OR Apache-2.0。
+依存: eframe/egui 0.38.1、tiny-skia 0.12、rfd 0.18、arboard 3、serde / serde_json（ここまで Grid-Mon と同じ）、i_overlay 9.5（輪郭の合成用）、ttf-parser 0.25（文字をパスにするときにフォントの字形を読む。既定の機能は切り、`std` だけ）。ライセンスは tiny-skia が BSD-3-Clause、rfd が MIT、ほかは MIT OR Apache-2.0。
 
 ## 実行
 
@@ -100,6 +100,14 @@ cargo run --release -p vmon-cli -- fix-request examples/recipes/plus.json "線�
 インスペクタの実寸プレビューの下で、水平・垂直の辺が指定の大きさ（既定はキャンバスと同じ）で
 画素の境目に乗っているかを調べます。にじむ図形と、ずらす量か線幅の問題かを候補として出します（CLI の `check` にも表示）。
 斜めの線・曲線は対象外です。
+
+## 文字をパスにする
+
+「編集」→「文字をパスにする...」で、文字・フォントファイル（.ttf / .otf / .ttc。.ttc は中の最初のフォント）・大きさ（1 em の高さ）・左端とベースラインの位置を決めると、文字の形をパスの図形（塗り、`currentColor`）として足します。改行で次の行に進みます。
+
+- 文字としては残りません（あとから打ち直せません。節点や取っ手は、ほかのパスと同じく編集できます）
+- 字詰め（カーニング）・合字・縦書き・右から左の文字は扱いません。フォントにない文字は飛ばし、知らせに出します
+- フォントを輪郭にして配ってよいかは、フォントごとの使用条件によります。確かめてから使ってください
 
 ## SVG から下書きを作る
 

@@ -10,3 +10,5 @@ i_overlay = "9.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tiny-skia = "0.12.0"
+# 文字をパスにする（フォントの字形の輪郭を読む）。MIT OR Apache-2.0、必須の依存なし
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }

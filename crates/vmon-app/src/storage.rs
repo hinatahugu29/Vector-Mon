@@ -45,6 +45,8 @@ pub struct Settings {
     /// 点に加えて、線の上（いちばん近い位置）と 2 つの図形の交点にも吸着する（点への吸着がオンのとき）
     pub curve_snap: bool,
     pub png_size: u32,
+    /// 「文字をパスにする」で使うフォントファイル（最後に選んだもの）
+    pub text_font: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -60,6 +62,7 @@ impl Default for Settings {
             object_snap: true,
             curve_snap: true,
             png_size: 512,
+            text_font: None,
         }
     }
 }

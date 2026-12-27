@@ -62,6 +62,14 @@ pub struct JsonWindow {
     pub message: Option<(bool, String)>,
 }
 
+/// 「文字をパスにする」のウィンドウの中身。
+pub struct TextWindow {
+    pub text: String,
+    pub size: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
 pub struct VectorMonApp {
     pub recipe: Recipe,
     pub ev: Evaluation,
@@ -108,6 +116,8 @@ pub struct VectorMonApp {
     pub pixel_size: u32,
     /// AI への修正依頼のウィンドウ（開いているか、依頼の文）。
     pub ai_window: (bool, String),
+    /// 「文字をパスにする」のウィンドウ（開いているときだけ Some）。
+    pub text_window: Option<TextWindow>,
     pub new_color_name: String,
 }
 
@@ -169,6 +179,7 @@ impl VectorMonApp {
             set: None,
             pixel_size: 0,
             ai_window: (false, String::new()),
+            text_window: None,
             new_color_name: String::new(),
         }
     }
@@ -1067,6 +1078,11 @@ impl VectorMonApp {
                     self.paste_recipe();
                 }
                 ui.separator();
+                if ui.button("文字をパスにする...").on_hover_text("フォントを選んで、文字の形をパスの図形（塗り）として足します（あとから打ち直すことはできません）").clicked() {
+                    ui.close();
+                    self.text_window = Some(TextWindow { text: "Aa".into(), size: (self.ev.height * 0.5).max(1.0), x: self.ev.width * 0.1, y: self.ev.height * 0.7 });
+                }
+                ui.separator();
                 if ui.button("拘束を解く").clicked() {
                     ui.close();
                     self.solve_now(&[]);
@@ -1331,10 +1347,85 @@ impl eframe::App for VectorMonApp {
         self.review_window(&ctx);
         self.import_notes_window(&ctx);
         self.ai_request_window(&ctx);
+        self.text_path_window(&ctx);
     }
 }
 
 impl VectorMonApp {
+    /// 「文字をパスにする」のウィンドウ: 文字・フォント・大きさ・位置を決めて、パスとして足す。
+    fn text_path_window(&mut self, ctx: &egui::Context) {
+        let Some(mut w) = self.text_window.take() else { return };
+        let mut open = true;
+        let mut add = false;
+        egui::Window::new("文字をパスにする").open(&mut open).default_width(420.0).show(ctx, |ui| {
+            ui.label("文字（改行で次の行）");
+            ui.add(egui::TextEdit::multiline(&mut w.text).desired_rows(2).desired_width(f32::INFINITY));
+            ui.horizontal(|ui| {
+                ui.label("フォント");
+                let name = self.settings.text_font.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+                ui.label(egui::RichText::new(name.unwrap_or_else(|| "（まだ選んでいません）".into())).strong());
+                if ui.button("選ぶ...").clicked() {
+                    let mut d = rfd::FileDialog::new().add_filter("フォント", &["ttf", "otf", "ttc", "otc"]);
+                    d = match self.settings.text_font.as_ref().and_then(|p| p.parent()) {
+                        Some(dir) => d.set_directory(dir),
+                        None if cfg!(windows) => d.set_directory("C:\\Windows\\Fonts"),
+                        None => d,
+                    };
+                    if let Some(p) = d.pick_file() {
+                        self.settings.text_font = Some(p);
+                    }
+                }
+            });
+            egui::Grid::new("text_path_grid").num_columns(2).show(ui, |ui| {
+                ui.label("大きさ（1 em）");
+                ui.add(egui::DragValue::new(&mut w.size).speed(0.1).range(0.1..=1000.0));
+                ui.end_row();
+                ui.label("左端 x");
+                ui.add(egui::DragValue::new(&mut w.x).speed(0.1));
+                ui.end_row();
+                ui.label("ベースライン y");
+                ui.add(egui::DragValue::new(&mut w.y).speed(0.1));
+                ui.end_row();
+            });
+            ui.label(
+                egui::RichText::new("文字の形を節点と曲線のパスにします（文字としては残りません）。字詰め・合字は使いません。フォントを輪郭にして配ってよいかは、フォントごとの使用条件を確かめてください。")
+                    .color(COLOR_DIM)
+                    .small(),
+            );
+            if ui.add_enabled(self.settings.text_font.is_some(), egui::Button::new("パスにして足す")).clicked() {
+                add = true;
+            }
+        });
+        if add {
+            match self.settings.text_font.clone().map(std::fs::read) {
+                Some(Ok(data)) => self.add_text_path(&data, &w.text, w.size, w.x, w.y),
+                Some(Err(e)) => self.set_status(false, format!("フォントを読めません: {e}")),
+                None => {}
+            }
+        }
+        if open {
+            self.text_window = Some(w);
+        }
+    }
+
+    /// 文字をパスにして足し、選ぶ。
+    pub fn add_text_path(&mut self, font: &[u8], text: &str, size: f64, x: f64, y: f64) {
+        let id = self.recipe.fresh_id("text");
+        match vmon_core::text::text_to_path(font, text, x, y, size, id.clone()) {
+            Ok(t) => {
+                let n = t.entity.paths.as_ref().map_or(0, Vec::len);
+                self.edit(None, |r| r.entities.push(t.entity));
+                self.set_selection(&[self.recipe.entities.len() - 1], None);
+                let mut msg = format!("文字をパス「{id}」にしました（部分 {n}）");
+                if !t.missing.is_empty() {
+                    msg.push_str(&format!("。このフォントにない文字は飛ばしました: {}", t.missing.iter().collect::<String>()));
+                }
+                self.set_status(t.missing.is_empty(), msg);
+            }
+            Err(m) => self.set_status(false, m),
+        }
+    }
+
     /// AI への修正依頼文を作るウィンドウ。アプリが見つけた問題と今のレシピに、人の依頼を添える。
     fn ai_request_window(&mut self, ctx: &egui::Context) {
         if !self.ai_window.0 {

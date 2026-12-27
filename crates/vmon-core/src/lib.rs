@@ -24,6 +24,7 @@ pub mod set;
 pub mod snap;
 pub mod solve;
 pub mod svg;
+pub mod text;
 
 pub use eval::{Evaluation, evaluate};
 pub use recipe::Recipe;
