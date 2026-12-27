@@ -118,3 +118,14 @@ fn example_files_pass() {
         }
     }
 }
+
+#[test]
+fn a_gap_hidden_under_another_line_does_not_count() {
+    // 2 本の縦線の間 0.5 は狭いが、上に太い横線が重なっていて見えない
+    let near = r#"{ "id": "a", "type": "line", "x1": 10, "y1": 4, "x2": 10, "y2": 12 },
+                  { "id": "b", "type": "line", "x1": 12.5, "y1": 12, "x2": 12.5, "y2": 20 }"#;
+    assert!(has(near, LookKind::TooClose));
+    assert!(kinds(&format!(r#"{near}, {{ "id": "cover", "type": "line", "x1": 6, "y1": 12, "x2": 18, "y2": 12, "style": {{ "stroke_width": 3 }} }}"#))
+        .iter()
+        .all(|(k, _)| *k != LookKind::TooClose));
+}

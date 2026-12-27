@@ -62,3 +62,31 @@ fn safe_ranges_and_expression_params_pass() {
     assert_eq!(rep.checked, 2);
     assert!(rep.issues.is_empty(), "{:?}", rep.issues);
 }
+
+#[test]
+fn example_files_hold_up_at_both_ends() {
+    for d in ["../../examples/recipes", "../../examples/sets/essentials"] {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            let r = Recipe::from_json_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+            let rep = check_ranges(&r);
+            assert!(rep.issues.is_empty(), "{}: {:?}", p.display(), rep.issues.iter().map(|i| i.text()).collect::<Vec<_>>());
+        }
+    }
+}
+
+#[test]
+fn set_ranges_match_each_icon() {
+    let set = vmon_core::set::IconSet::from_json_str(&std::fs::read_to_string("../../examples/sets/essentials.json").unwrap()).unwrap();
+    for e in std::fs::read_dir("../../examples/sets/essentials").unwrap() {
+        let p = e.unwrap().path();
+        let r = Recipe::from_json_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        for sp in &set.parameters.0 {
+            let ip = r.parameters.get(&sp.name).unwrap_or_else(|| panic!("{}: {} がない", p.display(), sp.name));
+            assert_eq!((ip.min, ip.max), (sp.min, sp.max), "{}: {}", p.display(), sp.name);
+        }
+    }
+}

@@ -4,13 +4,13 @@
   "name": "メール",
   "canvas": { "width": 24, "height": 24, "padding": "$padding" },
   "parameters": {
-    "padding": { "value": 2, "min": 0, "max": 4, "step": 0.5 },
-    "stroke_width": { "value": 2, "min": 1, "max": 3, "step": 0.25 },
+    "padding": { "value": 2, "min": 1, "max": 3, "step": 0.5 },
+    "stroke_width": { "value": 2, "min": 1, "max": 2.5, "step": 0.25 },
     "radius": { "value": 2, "min": 0, "max": 4, "step": 0.5 }
   },
   "style": { "stroke": "currentColor", "fill": "none", "stroke_width": "$stroke_width", "cap": "round", "join": "round" },
   "entities": [
     { "id": "body", "type": "rect", "x": "$padding + 1", "y": 5, "w": "$width - 2 * $padding - 2", "h": 14, "r": "$radius" },
-    { "id": "flap", "type": "polyline", "points": [["@body.x", 7], [12, 13], ["@body.right", 7]] }
+    { "id": "flap", "type": "polyline", "points": [["@body.x", "@body.y + $radius"], [12, 13], ["@body.right", "@body.y + $radius"]] }
   ]
 }

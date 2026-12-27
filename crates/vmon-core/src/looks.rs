@@ -142,25 +142,32 @@ fn seg_cross(a: P, b: P, c: P, d: P) -> bool {
     (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)
 }
 
-fn seg_seg(a: P, b: P, c: P, d: P) -> f64 {
-    if seg_cross(a, b, c, d) {
-        return 0.0;
+fn closest(q: P, a: P, b: P) -> P {
+    let ab = b.sub(a);
+    let l2 = ab.dot(ab);
+    if l2 < 1e-18 {
+        return a;
     }
-    point_seg(a, c, d).min(point_seg(b, c, d)).min(point_seg(c, a, b)).min(point_seg(d, a, b))
+    a.add(ab.scale((q.sub(a).dot(ab) / l2).clamp(0.0, 1.0)))
 }
 
-/// 2 つの線の集まりのいちばん近い距離。
-fn nearest(a: &[(P, P)], b: &[(P, P)], limit: f64) -> f64 {
-    let mut best = f64::INFINITY;
+/// 2 つの線の集まりのいちばん近い距離と、そのときの 2 点の中点。
+fn nearest_at(a: &[(P, P)], b: &[(P, P)], limit: f64) -> (f64, P) {
+    let mut best = (f64::INFINITY, P { x: 0.0, y: 0.0 });
     for &(p, q) in a {
         let (lo, hi) = (P { x: p.x.min(q.x) - limit, y: p.y.min(q.y) - limit }, P { x: p.x.max(q.x) + limit, y: p.y.max(q.y) + limit });
         for &(r, s) in b {
             if r.x.max(s.x) < lo.x || r.x.min(s.x) > hi.x || r.y.max(s.y) < lo.y || r.y.min(s.y) > hi.y {
                 continue;
             }
-            best = best.min(seg_seg(p, q, r, s));
-            if best == 0.0 {
-                return 0.0;
+            if seg_cross(p, q, r, s) {
+                return (0.0, p);
+            }
+            for (x, y) in [(p, closest(p, r, s)), (q, closest(q, r, s)), (closest(r, p, q), r), (closest(s, p, q), s)] {
+                let d = x.dist(y);
+                if d < best.0 {
+                    best = (d, x.add(y).scale(0.5));
+                }
             }
         }
     }
@@ -339,7 +346,7 @@ pub fn check_looks(recipe: &Recipe, ev: &Evaluation) -> LookReport {
                 continue;
             }
             let (sa, sb) = (&all_segs[i], &all_segs[j]);
-            let d = nearest(sa, sb, reach);
+            let (d, mid) = nearest_at(sa, sb, reach);
             let (la, lb) = (label(recipe, a.it), label(recipe, b.it));
             if d <= eps {
                 // 交わっている: 開いた線の端が、相手の中心線を少しだけ越えていないか
@@ -372,6 +379,13 @@ pub fn check_looks(recipe: &Recipe, ev: &Evaluation) -> LookReport {
                 continue;
             }
             let gap = if gap.abs() < eps { 0.0 } else { gap };
+            // すき間がほかの図形の線や塗りに隠れているなら見えない（歯車の歯の付け根が外周の線の下にある など）
+            let hidden = items.iter().enumerate().any(|(k, c)| {
+                k != i && k != j && ((c.w > 0.0 && dist_to(mid, &all_segs[k]) <= c.w / 2.0) || (c.filled && inside(mid, &c.lines)))
+            });
+            if hidden {
+                continue;
+            }
             let need = (a.w + b.w) / 2.0 + min_gap;
             // いちばん近いのが開いた線の端なら「浮き」
             let end_near = |x: &Item, sy: &[(P, P)]| open_ends(&x.lines).iter().any(|run| (dist_to(run[0], sy) - d).abs() < eps && points_at(run, sy));

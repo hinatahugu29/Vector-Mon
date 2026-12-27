@@ -4,15 +4,15 @@
   "name": "ごみ箱",
   "canvas": { "width": 24, "height": 24, "padding": "$padding" },
   "parameters": {
-    "padding": { "value": 2, "min": 0, "max": 4, "step": 0.5 },
-    "stroke_width": { "value": 2, "min": 1, "max": 3, "step": 0.25 },
+    "padding": { "value": 2, "min": 1, "max": 3, "step": 0.5 },
+    "stroke_width": { "value": 2, "min": 1, "max": 2.5, "step": 0.25 },
     "radius": { "value": 2, "min": 0, "max": 4, "step": 0.5 }
   },
   "style": { "stroke": "currentColor", "fill": "none", "stroke_width": "$stroke_width", "cap": "round", "join": "round" },
   "entities": [
     { "id": "lid", "type": "line", "x1": "$padding + 1", "y1": 6, "x2": "$width - $padding - 1", "y2": 6 },
     { "id": "handle", "type": "polyline", "points": [[9, 6], [9, 3], [15, 3], [15, 6]], "round": 1 },
-    { "id": "body", "type": "polyline", "points": [[5, 6], [6, "$height - $padding"], [18, "$height - $padding"], [19, 6]], "round": "$radius" },
+    { "id": "body", "type": "polyline", "points": [["$padding + 3", 6], ["$padding + 4", "$height - $padding"], ["$width - $padding - 4", "$height - $padding"], ["$width - $padding - 3", 6]], "round": "$radius" },
     { "id": "line_l", "type": "line", "x1": 10, "y1": 10, "x2": 10, "y2": 17 },
     { "id": "line_r", "type": "line", "x1": 14, "y1": 10, "x2": 14, "y2": 17 }
   ]
