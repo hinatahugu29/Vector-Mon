@@ -704,7 +704,44 @@ pub fn arc_through(a: P, m: P, b: P) -> Option<(P, f64, f64, f64)> {
     Some((c, a.dist(c), start, end))
 }
 
-/// 開いた線（直線・円弧・折れ線）の、長さの割合 `t`（0〜1）の位置。ほかの図形は None。
+/// トリムに使う線: 図形の輪郭を、始まりから終わりまでたどる折れ線にしたもの（閉じた形は最初の点に戻る）。
+/// 始まりは、円・楕円は右（0°）、矩形は左上（角丸なら上の辺の左端）、多角形・折れ線は最初の点、パスは最初の節点。
+/// 向きは時計回り（パスは節点の順）。部分パスが 2 つ以上のパスは None。
+pub fn trim_track(g: &Geom) -> Option<Vec<P>> {
+    const TOL: f64 = 0.002;
+    let close = |mut v: Vec<P>| {
+        if let Some(f) = v.first().copied()
+            && v.last().is_some_and(|l| l.dist(f) > 1e-12)
+        {
+            v.push(f);
+        }
+        v
+    };
+    match g {
+        Geom::Line { a, b } => Some(vec![*a, *b]),
+        Geom::Polyline { pts, closed } => Some(if *closed { close(pts.clone()) } else { pts.clone() }),
+        Geom::Rect { x, y, w, h, r } => {
+            let (x, y, w, h) = norm_rect(*x, *y, *w, *h);
+            let r = clamp_radius(*r, w, h);
+            let mut v = g.flatten(TOL).into_iter().next()?.0;
+            // 左上（角丸なら上の辺の左端）から始める
+            let s = p(x + r, y);
+            let k = (0..v.len()).min_by(|&i, &j| v[i].dist(s).total_cmp(&v[j].dist(s)))?;
+            v.rotate_left(k);
+            Some(close(v))
+        }
+        _ => {
+            let mut f = g.flatten(TOL);
+            if f.len() != 1 {
+                return None;
+            }
+            let (v, closed) = f.pop()?;
+            Some(if closed { close(v) } else { v })
+        }
+    }
+}
+
+/// 開いた線（直線・円弧・折れ線）の、長さの割合 `t`（0〜1）の位置。閉じた形・パスは [`trim_track`] の上。
 pub fn point_at_fraction(g: &Geom, t: f64) -> Option<P> {
     let t = t.clamp(0.0, 1.0);
     match g {
@@ -714,12 +751,16 @@ pub fn point_at_fraction(g: &Geom, t: f64) -> Option<P> {
             Some(polar(*c, *r, s + (e - s) * t))
         }
         Geom::Polyline { pts, closed: false } => trim_polyline(pts, 0.0, t).last().copied(),
-        _ => None,
+        _ => trim_polyline(&trim_track(g)?, 0.0, t).last().copied(),
     }
 }
 
-/// 点 `q` に最も近い、開いた線の上の位置を長さの割合（0〜1）で返す。
+/// 点 `q` に最も近い、線の上の位置を長さの割合（0〜1）で返す（閉じた形・パスは [`trim_track`] の上）。
 pub fn nearest_fraction(g: &Geom, q: P) -> Option<f64> {
+    match g {
+        Geom::Line { .. } | Geom::Arc { .. } | Geom::Polyline { closed: false, .. } => {}
+        _ => return nearest_fraction(&Geom::Polyline { pts: trim_track(g)?, closed: false }, q),
+    }
     match g {
         Geom::Line { a, b } => {
             let ab = b.sub(*a);

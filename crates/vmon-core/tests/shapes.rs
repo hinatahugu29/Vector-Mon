@@ -718,3 +718,65 @@ fn editing_path_nodes_and_mirrored_handles() {
     assert!(delete_path_node(&mut r, 0, 0, 0).is_err());
     assert!(errors(&r).is_empty(), "{:?}", errors(&r));
 }
+
+#[test]
+fn trimming_closed_shapes_and_paths() {
+    use vmon_core::edit::{drag_handle, handles};
+    let ends = |g: &Geom| {
+        let f = g.flatten(0.001);
+        assert_eq!(f.len(), 1);
+        assert!(!f[0].1, "トリムすると開いた線になる");
+        (f[0].0[0], *f[0].0.last().unwrap())
+    };
+    let near = |a: vmon_core::geom::P, b: vmon_core::geom::P| a.dist(b) < 0.01;
+    let mut r = recipe(
+        r#"{ "id": "c", "type": "circle", "cx": 12, "cy": 12, "r": 4, "trim_end": 0.25 },
+           { "id": "b", "type": "rect", "x": 2, "y": 2, "w": 10, "h": 10, "trim_end": 0.5 },
+           { "id": "rr", "type": "rect", "x": 2, "y": 2, "w": 10, "h": 10, "r": 2, "trim_end": 0.1 },
+           { "id": "g", "type": "polygon", "cx": 12, "cy": 12, "r": 4, "sides": 4, "trim_end": 0.25 },
+           { "id": "pl", "type": "polyline", "points": [[2, 2], [10, 2], [10, 10], [2, 10]], "closed": true, "trim_start": 0.5 },
+           { "id": "leaf", "type": "path", "trim_end": 0.5, "paths": [ { "closed": true, "nodes": [
+               { "x": 6, "y": 18, "ix": 14, "iy": 18, "ox": 6, "oy": 10 },
+               { "x": 18, "y": 6, "ix": 10, "iy": 6, "ox": 18, "oy": 14 } ] } ] }"#,
+    );
+    assert!(errors(&r).is_empty(), "{:?}", errors(&r));
+    // 円: 右から時計回り（y は下向き）に 1/4 → 下
+    let (a, b) = ends(&geom(&r, 0));
+    assert!(near(a, p(16.0, 12.0)) && near(b, p(12.0, 16.0)), "{a:?} {b:?}");
+    // 矩形: 左上から右上を通って右下まで
+    let (a, b) = ends(&geom(&r, 1));
+    assert!(near(a, p(2.0, 2.0)) && near(b, p(12.0, 12.0)), "{a:?} {b:?}");
+    // 角丸の矩形は上の辺の左端から
+    assert!(near(ends(&geom(&r, 2)).0, p(4.0, 2.0)));
+    // 正方形（多角形）: 最初の頂点（真上）から次の頂点（右）まで
+    let (a, b) = ends(&geom(&r, 3));
+    assert!(near(a, p(12.0, 8.0)) && near(b, p(16.0, 12.0)), "{a:?} {b:?}");
+    // 閉じた折れ線: 半分から最後（最初の点に戻る）まで
+    let (a, b) = ends(&geom(&r, 4));
+    assert!(near(a, p(10.0, 10.0)) && near(b, p(2.0, 2.0)), "{a:?} {b:?}");
+    // パス: 左右対称の葉の半分 → 2 つ目の節点まで
+    let (a, b) = ends(&geom(&r, 5));
+    assert!(near(a, p(6.0, 18.0)) && near(b, p(18.0, 6.0)), "{a:?} {b:?}");
+    // 名前付きの点は元の形のまま
+    assert_eq!(geom(&r, 1).point("br"), Some(p(12.0, 12.0)));
+    // SVG は開いた線
+    let svg = to_svg(&evaluate(&r), "");
+    assert!(svg.contains(r#"<path d="M16 12"#), "{svg}");
+
+    // トリムの点: 円の終わりの点を左へ動かすと半分
+    let ev = evaluate(&r);
+    let h = handles(&r, &ev, 0).into_iter().find(|h| h.name == "trim_end").expect("トリムの点");
+    assert!(h.pos.dist(p(12.0, 16.0)) < 0.01);
+    drag_handle(&mut r, &ev, &h, p(7.0, 12.0), None);
+    let v = match &r.entities[0].trim_end {
+        Some(Num::Lit(v)) => *v,
+        o => panic!("{o:?}"),
+    };
+    assert!((v - 0.5).abs() < 0.01, "{v}");
+    // 部分パスが 2 つのパスには使えない
+    let mut bad = recipe(r#"{ "id": "two", "type": "path", "trim_end": 0.5, "paths": [
+        { "nodes": [ { "x": 0, "y": 0 }, { "x": 4, "y": 0 } ] }, { "nodes": [ { "x": 0, "y": 4 }, { "x": 4, "y": 4 } ] } ] }"#);
+    assert!(errors(&bad).iter().any(|e| e.contains("部分パスが 1 つ")), "{:?}", errors(&bad));
+    bad.entities[0].trim_end = None;
+    assert!(errors(&bad).is_empty());
+}

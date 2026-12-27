@@ -441,6 +441,20 @@ fn trim(values: &[(String, f64)]) -> Result<(f64, f64), String> {
         Ok((t0, t1))
     }
 
+/// 閉じた形・パスのトリム: 輪郭をたどる線（[`crate::geom::trim_track`]）の、長さの割合 t0〜t1 の部分だけを描く（折れ線になる）。
+fn apply_trim(geom: Geom, values: &[(String, f64)]) -> Result<Geom, String> {
+    let (t0, t1) = trim(values)?;
+    if t0 <= 0.0 && t1 >= 1.0 {
+        return Ok(geom);
+    }
+    let track = crate::geom::trim_track(&geom).ok_or("トリムは、部分パスが 1 つのパスにだけ使えます")?;
+    let pts = trim_polyline(&track, t0, t1);
+    if pts.len() < 2 {
+        return Err("トリムの範囲が短すぎます".into());
+    }
+    Ok(Geom::Path { start: pts[0], segs: pts[1..].iter().map(|q| Seg::Line(*q)).collect(), closed: false, base: Box::new(geom) })
+}
+
 impl Ctx<'_> {
 
     fn build_entity(&mut self, e: &Entity) -> Result<EntityEval, String> {
@@ -453,7 +467,9 @@ impl Ctx<'_> {
             ));
         }
         let geom = if kind == "path" {
-            self.build_path(e, &mut values)?
+            let g = self.build_path(e, &mut values)?;
+            self.optional_fields(e, &mut values)?;
+            g
         } else if kind == "polyline" {
             let pts = e.points.as_deref().unwrap_or(&[]);
             if pts.len() < 2 {
@@ -609,6 +625,12 @@ impl Ctx<'_> {
                 }
             }
         };
+        // 閉じた形・パスのトリム（直線・円弧・開いた折れ線は上でそれぞれ扱う）
+        let geom = if matches!(kind, "rect" | "circle" | "ellipse" | "polygon" | "path") || (kind == "polyline" && e.closed) {
+            apply_trim(geom, &values)?
+        } else {
+            geom
+        };
         let base = self.recipe.style.clone();
         let style = self.resolve_style(&base, &e.style)?;
         Ok(EntityEval {
@@ -661,7 +683,7 @@ impl Ctx<'_> {
             }
             crate::geom::bezier_segs(&nodes, sp.closed, &mut segs);
         }
-        let base = Geom::Polyline { pts: all, closed: false };
+        let base = Geom::Polyline { pts: all, closed: sps.len() == 1 && sps[0].closed };
         Ok(Geom::Path { start: start.unwrap_or_default(), segs, closed: false, base: Box::new(base) })
     }
 

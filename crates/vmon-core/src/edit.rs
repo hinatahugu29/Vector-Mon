@@ -148,6 +148,18 @@ fn corner_at(g: &Geom, k: usize) -> Option<(P, P, P)> {
     Some((pts[(k + n - 1) % n], pts[k], pts[(k + 1) % n]))
 }
 
+/// トリムの点がたどる線の元の図形: 直線・円弧・開いた折れ線は元の図形、閉じた形・パスはトリムする前に描く形。
+fn trim_source<'a>(e: &crate::recipe::Entity, ee: &'a crate::eval::EntityEval) -> &'a Geom {
+    if matches!(e.kind.as_str(), "line" | "arc") || (e.kind == "polyline" && !e.closed) {
+        return ee.geom.base();
+    }
+    let trimmed = ee.value("trim_start").unwrap_or(0.0) > 0.0 || ee.value("trim_end").unwrap_or(1.0) < 1.0;
+    match &ee.geom {
+        Geom::Path { base, .. } if trimmed => base,
+        g => g,
+    }
+}
+
 /// 追加の寸法（トリム・星の内側・角丸）を動かす点。書かれている項目だけ。
 fn extra_handles(recipe: &Recipe, ee: &crate::eval::EntityEval, entity: usize) -> Vec<Handle> {
     let e = &recipe.entities[entity];
@@ -167,10 +179,11 @@ fn extra_handles(recipe: &Recipe, ee: &crate::eval::EntityEval, entity: usize) -
             }
         }
     }
+    let track = trim_source(e, ee);
     for key in ["trim_start", "trim_end"] {
         if e.field(key).is_some()
             && let Some(t) = ee.value(key)
-            && let Some(q) = point_at_fraction(base, t)
+            && let Some(q) = point_at_fraction(track, t)
         {
             v.push(mk(recipe, entity, key, q, HandleKind::Trim { key: key.into() }, &[key]));
         }
@@ -376,7 +389,8 @@ pub fn drag_handle(
             write(recipe, h.entity, "h", snap(to.y, step) - y0, &mut res);
         }
         HandleKind::Trim { key } => {
-            if let Some(t) = nearest_fraction(ee.geom.base(), to) {
+            let e = recipe.entities[h.entity].clone();
+            if let Some(t) = nearest_fraction(trim_source(&e, ee), to) {
                 let t = snap(t, step.map(|_| 0.05));
                 // 始まりと終わりが重ならないように
                 let t = if key == "trim_start" {
