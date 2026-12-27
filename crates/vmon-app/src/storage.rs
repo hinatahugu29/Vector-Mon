@@ -39,6 +39,8 @@ pub struct Settings {
     pub show_construction: bool,
     /// 合成後の輪郭（輪郭 SVG で書き出される形）をキャンバスに重ねる
     pub show_outline: bool,
+    /// アイコンの基準枠（円・正方形・縦長・横長のキーライン）をキャンバスに薄く重ねる。表示だけでレシピには入らない
+    pub show_keylines: bool,
     pub auto_solve: bool,
     /// ドラッグ・作図でほかの図形の点（端・角・中心）に吸着する
     pub object_snap: bool,
@@ -58,6 +60,7 @@ impl Default for Settings {
             show_grid: true,
             show_construction: true,
             show_outline: false,
+            show_keylines: false,
             auto_solve: true,
             object_snap: true,
             curve_snap: true,

@@ -152,6 +152,34 @@ impl CanvasState {
 const ACCENT: Color32 = Color32::from_rgb(56, 189, 248);
 const EXPR: Color32 = Color32::from_rgb(251, 146, 60);
 const PAD_GUIDE: Color32 = Color32::from_rgb(236, 72, 153);
+const KEYLINE: Color32 = Color32::from_rgb(99, 102, 241);
+
+/// アイコンの基準枠（ワールド座標）。余白の内側（描ける範囲）の短い辺 `l` を基準に、
+/// キャンバスの真ん中へ置く。円は直径 `l`、正方形は一辺 0.9 `l`、縦長は 0.8 `l` × `l`、横長は `l` × 0.8 `l`
+/// （24 グリッド・余白 2 なら円 20、正方形 18、縦長 16×20、横長 20×16）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Keylines {
+    pub center: P,
+    pub radius: f64,
+    /// それぞれ（左上, 右下）
+    pub square: (P, P),
+    pub portrait: (P, P),
+    pub landscape: (P, P),
+}
+
+pub fn keylines(width: f64, height: f64, padding: f64) -> Keylines {
+    let pad = if padding > 0.0 && padding * 2.0 < width.min(height) { padding } else { 0.0 };
+    let l = (width - pad * 2.0).min(height - pad * 2.0);
+    let c = p(width / 2.0, height / 2.0);
+    let rect = |w: f64, h: f64| (p(c.x - w / 2.0, c.y - h / 2.0), p(c.x + w / 2.0, c.y + h / 2.0));
+    Keylines {
+        center: c,
+        radius: l / 2.0,
+        square: rect(l * 0.9, l * 0.9),
+        portrait: rect(l * 0.8, l),
+        landscape: rect(l, l * 0.8),
+    }
+}
 
 struct View {
     origin: Pos2,
@@ -248,6 +276,26 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
             painter.line_segment([a, b], Stroke::new(1.0, col));
             y += step;
         }
+    }
+
+    // キーライン（グリッドと同じく、アイコンの下に薄く敷く）
+    if app.settings.show_keylines {
+        let k = keylines(w as f64, h as f64, app.ev.padding);
+        let col = KEYLINE.gamma_multiply(if dark { 0.75 } else { 0.55 });
+        let st = Stroke::new(1.0, col);
+        let scr = |(a, b): (P, P)| Rect::from_min_max(view.to_screen(a), view.to_screen(b));
+        painter.circle_stroke(view.to_screen(k.center), k.radius as f32 * view.scale, st);
+        for r in [k.square, k.portrait, k.landscape] {
+            painter.rect_stroke(scr(r), 0.0, st, StrokeKind::Middle);
+        }
+        // 対角線と中心の十字
+        let (tl, br) = (view.to_screen(p(0.0, 0.0)), view.to_screen(p(w as f64, h as f64)));
+        let thin = Stroke::new(1.0, col.gamma_multiply(0.6));
+        painter.line_segment([tl, br], thin);
+        painter.line_segment([pos2(br.x, tl.y), pos2(tl.x, br.y)], thin);
+        let cs = view.to_screen(k.center);
+        painter.line_segment([pos2(tl.x, cs.y), pos2(br.x, cs.y)], thin);
+        painter.line_segment([pos2(cs.x, tl.y), pos2(cs.x, br.y)], thin);
     }
 
     // アイコン本体（書き出しと同じ描画経路）

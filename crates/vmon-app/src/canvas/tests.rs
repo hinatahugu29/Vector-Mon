@@ -760,3 +760,32 @@ fn range_check_waits_until_editing_stops() {
     assert!(!stale);
     assert_eq!(rep.issues.len(), 0, "x1 = 7 なら len = 0 でも長さ 1 残るので消えない（作り直した結果）");
 }
+
+#[test]
+fn keylines_follow_the_live_area() {
+    // 24 グリッド・余白 2: 円 20、正方形 18、縦長 16×20、横長 20×16
+    let k = keylines(24.0, 24.0, 2.0);
+    assert_eq!(k.center, p(12.0, 12.0));
+    assert!((k.radius - 10.0).abs() < 1e-9);
+    let size = |(a, b): (P, P)| (b.x - a.x, b.y - a.y);
+    let close = |(x, y): (f64, f64), (ex, ey): (f64, f64)| (x - ex).abs() < 1e-9 && (y - ey).abs() < 1e-9;
+    assert!(close(size(k.square), (18.0, 18.0)));
+    assert!(close(size(k.portrait), (16.0, 20.0)));
+    assert!(close(size(k.landscape), (20.0, 16.0)));
+    assert!((k.square.0.x - 3.0).abs() < 1e-9);
+    // 余白なし・余白が大きすぎるときはキャンバス全体が基準
+    assert!((keylines(24.0, 24.0, 0.0).radius - 12.0).abs() < 1e-9);
+    assert!((keylines(24.0, 24.0, 12.0).radius - 12.0).abs() < 1e-9);
+    // 横長のキャンバスでは短い辺が基準で、真ん中に置く
+    let k = keylines(32.0, 24.0, 2.0);
+    assert_eq!(k.center, p(16.0, 12.0));
+    assert!((k.radius - 10.0).abs() < 1e-9);
+}
+
+#[test]
+fn keylines_are_off_by_default_and_old_settings_still_load() {
+    assert!(!Settings::default().show_keylines);
+    let old: Settings = serde_json::from_str(r#"{ "show_grid": false }"#).unwrap();
+    assert!(!old.show_keylines);
+    assert!(!old.show_grid);
+}

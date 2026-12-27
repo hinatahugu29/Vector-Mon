@@ -237,6 +237,8 @@ impl VectorMonApp {
             });
             ui.menu_button("表示", |ui| {
                 ui.checkbox(&mut self.settings.show_grid, "グリッド");
+                ui.checkbox(&mut self.settings.show_keylines, "キーライン（円・正方形・縦長・横長の基準枠）")
+                    .on_hover_text("余白の内側（描ける範囲）を基準に、円は内側いっぱい、正方形は 9 割、縦長・横長は短い辺が 8 割。表示だけで、レシピには入りません");
                 ui.checkbox(&mut self.settings.show_construction, "作図補助線");
                 ui.checkbox(&mut self.settings.show_outline, "合成後の輪郭（輪郭 SVG の形）");
                 ui.checkbox(&mut self.settings.dark_canvas, "暗い背景で編集");
