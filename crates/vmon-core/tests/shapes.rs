@@ -434,3 +434,37 @@ fn snap_only_points_on_circles_ellipses_and_rect_edges() {
     let names: Vec<String> = ev.entities[0].as_ref().unwrap().geom.named_points().into_iter().map(|(n, _)| n).collect();
     assert_eq!(names, vec!["center".to_string()]);
 }
+
+#[test]
+fn snapping_to_intersections_and_onto_lines() {
+    use vmon_core::edit::SnapKind;
+    use vmon_core::snap::snap_scene;
+    let r = recipe(r#"{ "id": "h", "type": "line", "x1": 2, "y1": 10, "x2": 22, "y2": 10 },
+                      { "id": "v", "type": "line", "x1": 7.3, "y1": 2, "x2": 7.3, "y2": 22 },
+                      { "id": "c", "type": "circle", "cx": 16, "cy": 10, "r": 3 },
+                      { "id": "d", "type": "circle", "cx": 16, "cy": 14, "r": 3 }"#);
+    let ev = evaluate(&r);
+    let s = snap_scene(&r, &ev, None, true, true);
+    // 線と線の交点
+    let t = s.find(p(7.5, 10.2), 0.5).unwrap();
+    assert_eq!((t.kind, t.label.as_str()), (SnapKind::Intersection, "h × v"));
+    assert!(t.pos.dist(p(7.3, 10.0)) < 1e-9, "{:?}", t.pos);
+    // 線と円の交点（(13, 10) は c の左端の点なので点が先、(19, 10) も同じ）。円と円の交点は y = 12
+    let t = s.find(p(18.5, 12.2), 0.5).unwrap();
+    assert_eq!(t.kind, SnapKind::Intersection, "{}", t.label);
+    assert!((t.pos.y - 12.0).abs() < 1e-9 && (t.pos.x - (16.0 + 5f64.sqrt())).abs() < 1e-9, "{:?}", t.pos);
+    // 点が先: 円の上の点 (16, 7)
+    assert_eq!(s.find(p(16.2, 7.1), 0.5).unwrap().label, "c.top");
+    // 線の上: いちばん近い位置
+    let t = s.find(p(4.0, 10.3), 0.5).unwrap();
+    assert_eq!((t.kind, t.pos), (SnapKind::OnCurve, p(4.0, 10.0)));
+    // 円の上は円の式のまま（折れ線にしない）
+    let t = s.find(p(16.0 + 3.0 * 0.6 + 0.1, 10.0 + 3.0 * 0.8 - 0.05), 0.3).unwrap();
+    assert_eq!(t.kind, SnapKind::OnCurve);
+    assert!((t.pos.dist(p(16.0, 10.0)) - 3.0).abs() < 1e-9 || (t.pos.dist(p(16.0, 14.0)) - 3.0).abs() < 1e-9);
+    // 動かしている図形は除く・線を切れば点だけ
+    let s2 = snap_scene(&r, &ev, Some(1), true, true);
+    assert_ne!(s2.find(p(7.5, 10.2), 0.5).map(|t| t.kind), Some(SnapKind::Intersection));
+    let s3 = snap_scene(&r, &ev, None, true, false);
+    assert!(s3.find(p(4.0, 10.3), 0.5).is_none());
+}

@@ -904,6 +904,8 @@ impl VectorMonApp {
                 });
             ui.checkbox(&mut self.settings.object_snap, "点に吸着")
                 .on_hover_text("ドラッグ・作図で、ほかの図形の端・角・中心・頂点に吸い付きます（Alt を押している間は吸着もグリッドも切れます）");
+            ui.add_enabled(self.settings.object_snap, egui::Checkbox::new(&mut self.settings.curve_snap, "線・交点にも"))
+                .on_hover_text("点がないところでは、2 つの図形の交点（×）と、線の上のいちばん近い位置（◇）にも吸い付きます");
             ui.checkbox(&mut self.settings.auto_solve, "ドラッグ後に拘束を解く");
             ui.separator();
             if ui.button("JSON").on_hover_text("レシピ JSON を表示・編集").clicked() {

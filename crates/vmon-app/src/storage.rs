@@ -42,6 +42,8 @@ pub struct Settings {
     pub auto_solve: bool,
     /// ドラッグ・作図でほかの図形の点（端・角・中心）に吸着する
     pub object_snap: bool,
+    /// 点に加えて、線の上（いちばん近い位置）と 2 つの図形の交点にも吸着する（点への吸着がオンのとき）
+    pub curve_snap: bool,
     pub png_size: u32,
 }
 
@@ -56,6 +58,7 @@ impl Default for Settings {
             show_outline: false,
             auto_solve: true,
             object_snap: true,
+            curve_snap: true,
             png_size: 512,
         }
     }

@@ -855,12 +855,25 @@ pub fn entity_points(recipe: &Recipe, ev: &Evaluation, entity: usize, geom: &Geo
     v
 }
 
-/// 吸着先の点（ほかの図形の名前付きの点: 端・角・中心・頂点など）。
+/// 吸着先（ほかの図形の点、交点、線の上）。点の一覧は [`snap_targets`]、交点・線の上も含めた探し方は [`crate::snap`]。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SnapTarget {
     pub pos: P,
-    /// `id.点` （モディファイアの複製なら「（複製）」を付ける）。
+    /// `id.点` （モディファイアの複製なら「（複製）」を付ける）。交点は `a × b`、線の上は `id（線上）`。
     pub label: String,
+    pub kind: SnapKind,
+}
+
+/// 吸着先の種類（印の形を変える）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SnapKind {
+    /// 図形の点（端・角・中心・頂点など）。
+    #[default]
+    Point,
+    /// 2 つの図形の交点。
+    Intersection,
+    /// 線の上（いちばん近い位置）。
+    OnCurve,
 }
 
 /// 吸着先の一覧。`exclude` の図形（動かしている図形）の点は含めない。
@@ -877,7 +890,7 @@ pub fn snap_targets(recipe: &Recipe, ev: &Evaluation, exclude: Option<usize>, in
             let label = if item.copy { format!("{id}.{name}（複製）") } else { format!("{id}.{name}") };
             // 同じ位置の点は 1 つにする（中心が重なった円など）
             if !v.iter().any(|t: &SnapTarget| t.pos.dist(pos) < 1e-9) {
-                v.push(SnapTarget { pos, label });
+                v.push(SnapTarget { pos, label, kind: SnapKind::Point });
             }
         }
     }

@@ -3,7 +3,8 @@
 use eframe::egui::{
     self, Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
-use vmon_core::edit::{DragResult, Handle, STAR_INNER, STAR_SIDES, SnapTarget, drag_handle, drag_params, entity_from_drag, handles, hit_test, move_entity, nearest_target, snap, snap_targets};
+use vmon_core::edit::{DragResult, Handle, STAR_INNER, STAR_SIDES, SnapKind, SnapTarget, drag_handle, drag_params, entity_from_drag, handles, hit_test, move_entity, snap, snap_targets};
+use vmon_core::snap::{SnapScene, snap_scene};
 use vmon_core::geom::Geom;
 use vmon_core::geom::{Affine, P, lock_angle, p, round_radius, square_corner};
 use vmon_core::render::{RenderOptions, render_view};
@@ -451,7 +452,7 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         let snap0 = if alt0 || app.settings.snap <= 0.0 { None } else { Some(app.settings.snap) };
         let mut pts = app.canvas.clicks.clone();
         if let Some(w) = app.canvas.hover_world {
-            let targets = if !alt0 && app.settings.object_snap { snap_targets(&app.recipe, &app.ev, None, app.settings.show_construction) } else { Vec::new() };
+            let targets = if !alt0 && app.settings.object_snap { snap_scene(&app.recipe, &app.ev, None, app.settings.show_construction, app.settings.curve_snap) } else { SnapScene::default() };
             // Ctrl: 縦・横・45° に固定（折れ線は前の点から、3 点円弧は始点から）
             let from = if ui.input(|i| i.modifiers.command) { lock_origin(app.canvas.tool, &app.canvas.clicks) } else { None };
             let (q, hit) = place_point(w, snap0, &targets, SNAP_PX / view.scale as f64, from);
@@ -507,14 +508,15 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     let osnap = !alt && app.settings.object_snap;
     let show_c = app.settings.show_construction;
     let stol = SNAP_PX / view.scale as f64;
-    let draw_targets = if osnap && app.canvas.tool != Tool::Select { snap_targets(&app.recipe, &app.ev, None, show_c) } else { Vec::new() };
+    let curves = app.settings.curve_snap;
+    let draw_targets = if osnap && app.canvas.tool != Tool::Select { snap_scene(&app.recipe, &app.ev, None, show_c, curves) } else { SnapScene::default() };
     // 作図ツールで、まだ押していないときも吸着先を示す
     if app.canvas.drag.is_none()
         && !(app.canvas.tool.is_click_tool() && !app.canvas.clicks.is_empty())
         && let Some(w) = app.canvas.hover_world
-        && let Some(t) = nearest_target(&draw_targets, w, stol)
+        && let Some(t) = draw_targets.find(w, stol)
     {
-        draw_snap(&painter, &view, t);
+        draw_snap(&painter, &view, &t);
     }
     let pressed = ui.input(|i| i.pointer.primary_pressed());
     if pressed && response.hovered() && let Some(hp) = hover {
@@ -635,14 +637,15 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                         let mut step = snap;
                         let mut world = world;
                         if osnap {
-                            let targets = snap_targets(start, start_ev, Some(handle.entity), show_c);
-                            if let Some(t) = nearest_target(&targets, world, stol) {
+                            let targets = snap_scene(start, start_ev, Some(handle.entity), show_c, curves);
+                            // 固定中は線の上への吸着は使わない（固定した線に下ろすと線から外れるため）
+                            if let Some(t) = targets.find(world, stol).filter(|t| guide.is_none() || t.kind != SnapKind::OnCurve) {
                                 world = match guide {
                                     Some((o, dir)) => onto_line(o, dir, t.pos),
                                     None => t.pos,
                                 };
                                 step = None;
-                                snapped = Some(t.clone());
+                                snapped = Some(t);
                             }
                         }
                         if shift {
@@ -654,7 +657,9 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                     }
                 }
                 Drag::Create { kind, a, b } => {
-                    let (q, hit) = place_point(world, snap, &draw_targets, stol, None);
+                    // Ctrl の固定をする作図では、線の上への吸着は使わない
+                    let fixes = lock && matches!(*kind, "line" | "polygon" | "star");
+                    let (q, hit) = place_point(world, snap, &draw_targets, stol, if fixes { Some(*a) } else { None });
                     *b = q;
                     snapped = hit;
                     if lock {
@@ -823,8 +828,9 @@ const POLYGON_SIDES: usize = 6;
 
 /// 作図の点: 吸着先が近ければそこ、なければグリッド。`lock_from` があれば、その点から縦・横・45° に固定する
 /// （吸着先は固定した線に下ろした点になる）。
-fn place_point(world: P, grid: Option<f64>, targets: &[SnapTarget], tol: f64, lock_from: Option<P>) -> (P, Option<SnapTarget>) {
-    let hit = nearest_target(targets, world, tol).cloned();
+/// `lock_from` があるとき（Ctrl の固定中）は、線の上への吸着は使わない（固定した線に下ろすと線から外れるため）。
+fn place_point(world: P, grid: Option<f64>, targets: &SnapScene, tol: f64, lock_from: Option<P>) -> (P, Option<SnapTarget>) {
+    let hit = targets.find(world, tol).filter(|t| lock_from.is_none() || t.kind != SnapKind::OnCurve);
     let mut q = match &hit {
         Some(t) => t.pos,
         None => p(snap_v(world.x, grid), snap_v(world.y, grid)),
@@ -836,9 +842,23 @@ fn place_point(world: P, grid: Option<f64>, targets: &[SnapTarget], tol: f64, lo
 }
 
 /// 吸着した点の印（輪と、どの点か）。
+/// 点は輪、交点は ×、線の上は ◇。
 fn draw_snap(painter: &egui::Painter, view: &View, t: &SnapTarget) {
     let s = view.to_screen(t.pos);
-    painter.circle_stroke(s, 7.0, Stroke::new(2.0, SNAP_COLOR));
+    let st = Stroke::new(2.0, SNAP_COLOR);
+    match t.kind {
+        SnapKind::Point => {
+            painter.circle_stroke(s, 7.0, st);
+        }
+        SnapKind::Intersection => {
+            painter.line_segment([s + vec2(-6.0, -6.0), s + vec2(6.0, 6.0)], st);
+            painter.line_segment([s + vec2(-6.0, 6.0), s + vec2(6.0, -6.0)], st);
+        }
+        SnapKind::OnCurve => {
+            let d = [vec2(0.0, -7.0), vec2(7.0, 0.0), vec2(0.0, 7.0), vec2(-7.0, 0.0)];
+            painter.add(Shape::closed_line(d.iter().map(|v| s + *v).collect(), st));
+        }
+    }
     painter.text(s + vec2(10.0, 8.0), egui::Align2::LEFT_TOP, &t.label, egui::FontId::monospace(11.0), SNAP_COLOR);
 }
 
@@ -1034,6 +1054,33 @@ mod tests {
         drag(&mut app, p(12.0, 18.0), p(12.0, 18.0), true);
         assert_eq!(app.selected2, Some(1));
         assert_eq!(app.recipe, before);
+    }
+
+    #[test]
+    fn drawing_snaps_to_intersections_and_onto_lines() {
+        let shapes = r#"{ "id": "h", "type": "line", "x1": 2, "y1": 10, "x2": 22, "y2": 10 },
+                        { "id": "v", "type": "line", "x1": 7.3, "y1": 2, "x2": 7.3, "y2": 22 }"#;
+        // 交点から線の上へ
+        let mut app = app_with(shapes);
+        app.canvas.tool = Tool::Line;
+        drag(&mut app, p(7.4, 10.1), p(15.8, 10.2), false);
+        let e = app.recipe.entities.last().unwrap();
+        assert_eq!((lit(&e.x1), lit(&e.y1)), (7.3, 10.0), "交点");
+        assert_eq!((lit(&e.x2), lit(&e.y2)), (15.8, 10.0), "線の上（x はそのまま、y は線に乗る）");
+        // 「線・交点にも」を切ると、グリッドに丸める
+        let mut app = app_with(shapes);
+        app.settings.curve_snap = false;
+        app.canvas.tool = Tool::Line;
+        drag(&mut app, p(7.4, 10.1), p(15.8, 10.2), false);
+        let e = app.recipe.entities.last().unwrap();
+        assert_eq!((lit(&e.x1), lit(&e.y1), lit(&e.x2)), (7.5, 10.0, 16.0));
+        // Ctrl の固定中は線の上へは吸着しない（固定した向きのまま）
+        let mut app = app_with(shapes);
+        app.canvas.tool = Tool::Line;
+        drag(&mut app, p(12.0, 4.0), p(7.5, 8.6), true);
+        let e = app.recipe.entities.last().unwrap();
+        let (dx, dy) = (lit(&e.x2) - 12.0, lit(&e.y2) - 4.0);
+        assert!((dx.abs() - dy.abs()).abs() < 1e-9 || dx.abs() < 1e-9 || dy.abs() < 1e-9, "{dx} {dy}");
     }
 
     #[test]

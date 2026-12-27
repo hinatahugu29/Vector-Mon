@@ -20,6 +20,7 @@ pub mod pixel;
 pub mod render;
 pub mod samples;
 pub mod set;
+pub mod snap;
 pub mod solve;
 pub mod svg;
 
