@@ -49,6 +49,10 @@ fn transform_attr(t: &Affine) -> String {
         return String::new();
     }
     let [a, b, c, d, e, f] = t.0;
+    if (a, b, c, d) == (1.0, 0.0, 0.0, 1.0) {
+        // 平行移動だけ（線形配列の複製）は読みやすい形で
+        return format!(r#" transform="translate({} {})""#, n(e), n(f));
+    }
     format!(
         r#" transform="matrix({} {} {} {} {} {})""#,
         n(a),

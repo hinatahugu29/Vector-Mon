@@ -1,4 +1,4 @@
-//! モディファイア欄（ミラー・回転配列・引き算・交差・広げた形）。
+//! モディファイア欄（ミラー・回転配列・線形配列・引き算・交差・広げた形）。
 
 use super::*;
 
@@ -6,6 +6,7 @@ pub(super) fn modifier_label(kind: &str) -> &str {
     match kind {
         "mirror" => "ミラー",
         "rotate_array" => "回転配列",
+        "linear_array" => "線形配列（ずらして並べる）",
         "subtract" => "引き算（切り抜き）",
         "intersect" => "交差（型の内側だけ残す）",
         "offset" => "広げた形（オフセット）",
@@ -209,6 +210,11 @@ pub(super) fn modifiers_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                 numrow(app, ui, "中心 x", "cx", m.cx.clone(), "中心", |m, v| m.cx = v);
                 numrow(app, ui, "中心 y", "cy", m.cy.clone(), "中心", |m, v| m.cy = v);
                 numrow(app, ui, "角度", "step", m.step.clone(), "360/個数", |m, v| m.step = v);
+            }
+            "linear_array" => {
+                numrow(app, ui, "個数", "count", m.count.clone(), "1", |m, v| m.count = v);
+                numrow(app, ui, "横のずれ", "dx", m.dx.clone(), "0", |m, v| m.dx = v);
+                numrow(app, ui, "縦のずれ", "dy", m.dy.clone(), "0", |m, v| m.dy = v);
             }
             _ => {}
         }

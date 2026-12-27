@@ -187,12 +187,13 @@ Vector-Mon は、アイコンを「図形の集まり」ではなく「寸法と
 
 ## モディファイア（modifiers）
 
-図形の複製を足す（mirror / rotate_array）、図形を型で切り抜く（subtract / intersect）、図形を広げた形を足す（offset）のどれかです。書いた順に適用されます。
+図形の複製を足す（mirror / rotate_array / linear_array）、図形を型で切り抜く（subtract / intersect）、図形を広げた形を足す（offset）のどれかです。書いた順に適用されます。
 
 | type | 引数 |
 |---|---|
 | `mirror` | `entities: [id...]`、`axis`（`vertical`=左右反転 / `horizontal`=上下反転）、`at`（省略で中心） |
 | `rotate_array` | `entities: [id...]`、`count`（元を含む個数、式可）、`cx`,`cy`（省略で中心）、`step`（1 個ごとの角度、省略で 360/count） |
+| `linear_array` | `entities: [id...]`、`count`（元を含む個数、式可、1〜360）、`dx`,`dy`（1 個ごとの横・縦のずれ、式可、省略で 0）。元から `dx`,`dy` ずつずらして並べる（リスト・メニューの行、カレンダーの点など） |
 | `subtract` | `entities: [id...]`（切られる図形。**省略すると、型の図形より前に並ぶ図形すべて**）、`cutters: [id...]`（型の図形）、`gap`（型の範囲を外側へ広げる量、式可、省略で 0）、`keep`（true なら型も描く、省略で描かない） |
 | `intersect` | `subtract` と同じ引数。型の範囲の内側だけを残す |
 | `offset` | `entities: [id...]`（広げる図形）、`amount`（広げる量、式可、負なら内へ縮める、省略で 1）、`join`（`round`=角を丸く（省略時）/ `miter`=とがらせる）、`keep`（false なら元の図形を描かない、省略で描く） |
@@ -304,3 +305,19 @@ AI は座標を正確に書けますが、線幅の分の太さまで含めた�
   "modifiers": [ { "type": "rotate_array", "entities": ["tooth"], "count": "$teeth" } ]
 }
 ```
+
+## サンプル（線形配列のリスト）
+
+```json
+{
+  "parameters": { "stroke_width": 2, "rows": { "value": 3, "min": 2, "max": 4, "step": 1 }, "gap": { "value": 6, "min": 4, "max": 6, "step": 2 } },
+  "style": { "stroke": "currentColor", "fill": "none", "stroke_width": "$stroke_width", "cap": "round", "join": "round" },
+  "entities": [
+    { "id": "dot", "type": "circle", "cx": 4.5, "cy": "@row.y1", "r": 1.25, "style": { "fill": "currentColor", "stroke": "none" } },
+    { "id": "row", "type": "line", "x1": 9, "y1": "$height / 2 - $gap * ($rows - 1) / 2", "x2": 20, "y2": "$height / 2 - $gap * ($rows - 1) / 2" }
+  ],
+  "modifiers": [ { "type": "linear_array", "entities": ["dot", "row"], "count": "$rows", "dy": "$gap" } ]
+}
+```
+
+1 行目の位置を「真ん中 − gap ×（行数 − 1）/ 2」にしておくと、行数や間隔を変えても全体が真ん中に揃います。

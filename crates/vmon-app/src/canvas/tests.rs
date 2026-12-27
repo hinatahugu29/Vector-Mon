@@ -789,3 +789,18 @@ fn keylines_are_off_by_default_and_old_settings_still_load() {
     assert!(!old.show_keylines);
     assert!(!old.show_grid);
 }
+
+#[test]
+fn adding_a_linear_array_starts_with_three_rows() {
+    let mut app = app_with(r#"{ "id": "row", "type": "line", "x1": 4, "y1": 6, "x2": 20, "y2": 6 }"#);
+    app.set_selection(&[0], None);
+    app.add_modifier("linear_array");
+    let m = &app.recipe.modifiers[0];
+    assert_eq!(m.entities, ["row"]);
+    assert_eq!((m.count.clone(), m.dx.clone(), m.dy.clone()), (Some(Num::Lit(3.0)), None, Some(Num::Lit(6.0))));
+    assert_eq!(app.ev.scene.len(), 3);
+    assert!(app.ev.diagnostics.is_empty(), "{:?}", app.ev.diagnostics);
+    // 元に戻せる
+    app.undo();
+    assert!(app.recipe.modifiers.is_empty());
+}

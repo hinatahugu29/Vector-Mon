@@ -10,4 +10,5 @@ pub const SAMPLES: &[(&str, &str)] = &[
     ("完了（2 色調）", include_str!("../../../examples/recipes/done_duotone.json")),
     ("お気に入り（角丸の星）", include_str!("../../../examples/recipes/star_rounded.json")),
     ("ゲージ（トリムした円弧）", include_str!("../../../examples/recipes/gauge.json")),
+    ("リスト（線形配列）", include_str!("../../../examples/recipes/list.json")),
 ];

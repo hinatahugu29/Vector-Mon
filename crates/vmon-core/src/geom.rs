@@ -49,6 +49,10 @@ impl Affine {
         // T(c) R T(-c)
         Affine([co, s, -s, co, c.x - co * c.x + s * c.y, c.y - s * c.x - co * c.y])
     }
+    /// 平行移動。
+    pub fn translate(dx: f64, dy: f64) -> Affine {
+        Affine([1.0, 0.0, 0.0, 1.0, dx, dy])
+    }
     /// 縦の線 x = at で左右反転。
     pub fn mirror_x(at: f64) -> Affine {
         Affine([-1.0, 0.0, 0.0, 1.0, 2.0 * at, 0.0])

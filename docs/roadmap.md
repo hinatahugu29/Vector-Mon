@@ -88,7 +88,7 @@ Vector-Mon の設計方針（**レシピ JSON が正本 / 最小依存 / `versio
   - 内容: `thin` / `regular` / `bold` などのパラメータ上書きセットを定義し、`gear-thin.svg` のように一括出力できるようにする。
   - リスク対策: まずは **セット側（`vector-mon/set`）限定** で導入し、単体レシピの複雑化や保存時 `split` の衝突リスクを抑える。
 
-- [ ] **9. 線形配列モディファイア（`linear_array`）**
+- [x] **9. 線形配列モディファイア（`linear_array`）**（済。`count`・`dx`・`dy`。終点での指定は入れず、式で書く形に。docs/design.md 6.9）
   - 対象: `crates/vmon-core/src/recipe.rs`, `eval.rs`, `snap.rs`, `svg.rs`, `outline.rs`, `docs/recipe-guide.md`
   - 内容: 指定間隔（`dx`, `dy` または終点）で `count` 個並べる複製モディファイアを追加。リスト・メニュー・カレンダー・グリッド系アイコンの記述を簡潔にする。
   - リスク対策: 既存の `rotate_array` と同じ Scene 段のアフィン変換複製に乗せ、吸着・切り抜き順序・SVG・輪郭合成・ゴールデンテストを横断的に検証する。

@@ -455,3 +455,71 @@ fn param_affects_finds_direct_indirect_style_and_modifier_users() {
     assert!(param_affects(&r, &ev, "cap").is_empty(), "min で今は効いていない");
     assert!(param_affects(&r, &ev, "nope").is_empty());
 }
+
+#[test]
+fn list_linear_array_follows_rows_and_gap() {
+    let i = SAMPLES.iter().position(|(n, _)| n.contains("線形配列")).unwrap();
+    let mut r = sample(i);
+    for (rows, gap) in [(3.0, 6.0), (2.0, 4.0), (4.0, 6.0), (4.0, 4.0)] {
+        set_param(&mut r, "rows", rows);
+        set_param(&mut r, "gap", gap);
+        assert_clean(&r);
+        let ev = evaluate(&r);
+        let row = r.entity_index("row").unwrap();
+        // 各行の線の y（複製は平行移動）。真ん中に揃い、gap ずつ空く
+        let mut ys: Vec<f64> = ev
+            .scene
+            .iter()
+            .filter(|s| s.entity == row)
+            .map(|s| {
+                let Geom::Line { a, .. } = s.geom else { panic!() };
+                s.transform.apply(a).y
+            })
+            .collect();
+        ys.sort_by(f64::total_cmp);
+        assert_eq!(ys.len(), rows as usize);
+        assert!(((ys[0] + ys[ys.len() - 1]) / 2.0 - 12.0).abs() < 1e-9);
+        assert!(ys.windows(2).all(|w| (w[1] - w[0] - gap).abs() < 1e-9));
+        // SVG は平行移動の形で書き、輪郭は行ごとの点と線（2 × rows 個の形）
+        let svg = to_svg(&ev, "");
+        assert_eq!(svg.matches("transform=\"translate(").count(), 2 * (rows as usize - 1));
+        assert!(!svg.contains("matrix("));
+        let o = vmon_core::outline::outline(&ev, vmon_core::outline::DEFAULT_TOL);
+        assert_eq!(o.shapes.iter().map(|s| s.len()).sum::<usize>(), 2 * rows as usize);
+    }
+}
+
+#[test]
+fn linear_array_copies_are_snap_targets_and_follow_renames() {
+    let i = SAMPLES.iter().position(|(n, _)| n.contains("線形配列")).unwrap();
+    let mut r = sample(i);
+    let ev = evaluate(&r);
+    let targets = vmon_core::edit::snap_targets(&r, &ev, None, false);
+    // 3 行目の線の始点（複製）にも吸着できる
+    assert!(targets.iter().any(|t| (t.pos.x - 9.0).abs() < 1e-9 && (t.pos.y - 18.0).abs() < 1e-9 && t.label.contains("複製")));
+    // パラメータの名前を変えると dx・dy・count の式も書き換わる
+    r.rename_param("gap", "spacing").unwrap();
+    r.rename_param("rows", "n").unwrap();
+    assert_eq!(r.modifiers[0].dy, Some(Num::Expr("$spacing".into())));
+    assert_eq!(r.modifiers[0].count, Some(Num::Expr("$n".into())));
+    assert_clean(&r);
+}
+
+#[test]
+fn linear_array_warns_when_copies_overlap() {
+    let r = Recipe::from_json_str(
+        r#"{ "canvas": { "width": 24, "height": 24 },
+             "entities": [{ "id": "a", "type": "circle", "cx": 4, "cy": 12, "r": 2 }],
+             "modifiers": [{ "type": "linear_array", "entities": ["a"], "count": 3 },
+                           { "type": "linear_array", "entities": ["a"], "count": 2, "dx": "6", "dy": 1 }] }"#,
+    )
+    .unwrap();
+    let ev = evaluate(&r);
+    let warn: Vec<_> = ev.diagnostics.iter().filter(|d| d.level == Level::Warning).collect();
+    assert_eq!(warn.len(), 1, "{warn:?}");
+    assert!(warn[0].place == "modifiers[0]" && warn[0].message.contains("重なります"));
+    // 後の配列は前の複製も対象にする: 3 × 2 = 6 個。2 つ目の複製は (6, 1) ずれる
+    assert_eq!(ev.scene.len(), 6);
+    let moved = ev.scene.iter().filter(|s| (s.transform.0[4] - 6.0).abs() < 1e-9 && (s.transform.0[5] - 1.0).abs() < 1e-9).count();
+    assert_eq!(moved, 3);
+}

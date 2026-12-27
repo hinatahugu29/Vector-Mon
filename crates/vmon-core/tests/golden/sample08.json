@@ -1,0 +1,65 @@
+{
+  "format": "vector-mon/recipe",
+  "version": 1,
+  "name": "リスト（線形配列）",
+  "canvas": {
+    "width": 24,
+    "height": 24,
+    "padding": 2
+  },
+  "parameters": {
+    "stroke_width": 2,
+    "rows": {
+      "value": 3,
+      "min": 2,
+      "max": 4,
+      "step": 1
+    },
+    "gap": {
+      "value": 6,
+      "min": 4,
+      "max": 6,
+      "step": 2
+    }
+  },
+  "style": {
+    "stroke": "currentColor",
+    "fill": "none",
+    "stroke_width": "$stroke_width",
+    "cap": "round",
+    "join": "round"
+  },
+  "entities": [
+    {
+      "id": "dot",
+      "type": "circle",
+      "cx": 4.5,
+      "cy": "@row.y1",
+      "r": 1.25,
+      "style": {
+        "stroke": "none",
+        "fill": "currentColor"
+      }
+    },
+    {
+      "id": "row",
+      "type": "line",
+      "x1": 9,
+      "y1": "$height / 2 - $gap * ($rows - 1) / 2",
+      "x2": 20,
+      "y2": "$height / 2 - $gap * ($rows - 1) / 2"
+    }
+  ],
+  "modifiers": [
+    {
+      "type": "linear_array",
+      "entities": [
+        "dot",
+        "row"
+      ],
+      "count": "$rows",
+      "dy": "$gap",
+      "note": "1 行を $gap ずつ下へ $rows 行に"
+    }
+  ]
+}

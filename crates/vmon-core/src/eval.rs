@@ -1077,14 +1077,26 @@ pub fn evaluate(recipe: &Recipe) -> Evaluation {
                 });
                 1
             };
-            let step = num(&m.step, 360.0 / count as f64, "step", &mut diags);
-            let c: P = p(
-                num(&m.cx, width / 2.0, "cx", &mut diags),
-                num(&m.cy, height / 2.0, "cy", &mut diags),
-            );
-            (1..count)
-                .map(|k| Affine::rotate_about(step * k as f64, c))
-                .collect()
+            if m.kind == "linear_array" {
+                // 線形配列: 元から (dx, dy) ずつずらして count 個（元を含む）
+                let dx = num(&m.dx, 0.0, "dx", &mut diags);
+                let dy = num(&m.dy, 0.0, "dy", &mut diags);
+                if count > 1 && dx == 0.0 && dy == 0.0 {
+                    diags.push(Diagnostic {
+                        level: Level::Warning,
+                        place: place.clone(),
+                        message: "dx も dy も 0 なので、複製が元と重なります".into(),
+                    });
+                }
+                (1..count).map(|k| Affine::translate(dx * k as f64, dy * k as f64)).collect()
+            } else {
+                let step = num(&m.step, 360.0 / count as f64, "step", &mut diags);
+                let c: P = p(
+                    num(&m.cx, width / 2.0, "cx", &mut diags),
+                    num(&m.cy, height / 2.0, "cy", &mut diags),
+                );
+                (1..count).map(|k| Affine::rotate_about(step * k as f64, c)).collect()
+            }
         };
         let sources: Vec<SceneItem> = scene
             .iter()

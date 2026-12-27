@@ -843,7 +843,7 @@ pub struct Constraint {
 }
 
 /// モディファイアの種類（MVP で生成できるもの）。
-pub const MODIFIER_KINDS: &[&str] = &["mirror", "rotate_array", "subtract", "intersect", "offset"];
+pub const MODIFIER_KINDS: &[&str] = &["mirror", "rotate_array", "linear_array", "subtract", "intersect", "offset"];
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Modifier {
@@ -857,9 +857,14 @@ pub struct Modifier {
     pub axis: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Num>,
-    /// rotate_array の個数（元を含む）。
+    /// rotate_array / linear_array の個数（元を含む）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<Num>,
+    /// linear_array の 1 個ごとのずれ（横・縦。省略時は 0）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dx: Option<Num>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dy: Option<Num>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cx: Option<Num>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1104,7 +1109,17 @@ impl Recipe {
             }
         }
         for m in &mut self.modifiers {
-            for n in [m.at.as_mut(), m.count.as_mut(), m.cx.as_mut(), m.cy.as_mut(), m.step.as_mut(), m.gap.as_mut()]
+            for n in [
+                m.at.as_mut(),
+                m.count.as_mut(),
+                m.dx.as_mut(),
+                m.dy.as_mut(),
+                m.cx.as_mut(),
+                m.cy.as_mut(),
+                m.step.as_mut(),
+                m.gap.as_mut(),
+                m.amount.as_mut(),
+            ]
                 .into_iter()
                 .flatten()
             {

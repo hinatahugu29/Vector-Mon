@@ -316,7 +316,12 @@ impl VectorMonApp {
         let id = |i: usize| self.recipe.entities[i].id.clone();
         let mut m = vmon_core::recipe::Modifier {
             kind: kind.to_string(),
-            count: (kind == "rotate_array").then_some(vmon_core::recipe::Num::Lit(6.0)),
+            count: match kind {
+                "rotate_array" => Some(vmon_core::recipe::Num::Lit(6.0)),
+                "linear_array" => Some(vmon_core::recipe::Num::Lit(3.0)),
+                _ => None,
+            },
+            dy: (kind == "linear_array").then_some(vmon_core::recipe::Num::Lit(6.0)),
             amount: (kind == "offset").then_some(vmon_core::recipe::Num::Lit(1.0)),
             ..Default::default()
         };
