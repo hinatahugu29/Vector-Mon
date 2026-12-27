@@ -327,8 +327,8 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
         app.solve_now(&[]);
     }
     egui::CollapsingHeader::new("拘束を追加").show(ui, |ui| {
-        let nc = &mut app.new_constraint;
         egui::Grid::new("new_c").num_columns(2).show(ui, |ui| {
+            let nc = &mut app.new_constraint;
             ui.label("種類");
             egui::ComboBox::from_id_salt("nc_kind")
                 .selected_text(nc.kind.clone())
@@ -338,14 +338,29 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
                     }
                 });
             ui.end_row();
-            for (label, slot) in [("a", &mut nc.a), ("b", &mut nc.b)] {
-                ui.label(label);
-                let mut s = slot.clone().unwrap_or_default();
-                if ui.add(egui::TextEdit::singleline(&mut s).desired_width(140.0).hint_text("例: handle.p1")).changed() {
-                    *slot = (!s.trim().is_empty()).then(|| s.trim().to_string());
+            for which in 0..2 {
+                ui.label(if which == 0 { "a" } else { "b" });
+                let cur = if which == 0 { app.new_constraint.a.clone() } else { app.new_constraint.b.clone() };
+                let mut s = cur.clone().unwrap_or_default();
+                let mut set: Option<Option<String>> = None;
+                ui.horizontal(|ui| {
+                    if ui.add(egui::TextEdit::singleline(&mut s).desired_width(140.0).hint_text("例: handle.p1")).changed() {
+                        set = Some((!s.trim().is_empty()).then(|| s.trim().to_string()));
+                    }
+                    if let Some(v) = ref_picker(app, ui, cur.as_deref()) {
+                        set = Some(Some(v));
+                    }
+                });
+                if let Some(v) = set {
+                    if which == 0 {
+                        app.new_constraint.a = v;
+                    } else {
+                        app.new_constraint.b = v;
+                    }
                 }
                 ui.end_row();
             }
+            let nc = &mut app.new_constraint;
             ui.label("value");
             let mut s = nc.value.as_ref().map(Num::to_text).unwrap_or_default();
             if ui.add(egui::TextEdit::singleline(&mut s).desired_width(140.0).hint_text("distance / angle")).changed() {
@@ -517,6 +532,62 @@ fn preview(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
 }
 
 /// 画素の揃い: 水平・垂直の辺が、指定の大きさで画素の境目に乗っているか（にじまないか）。
+/// 拘束の a・b を図形の一覧から選ぶ ▼。図形そのもの・名前付きの点・折れ線の辺を出し、選んだ参照を返す。
+fn ref_picker(app: &mut VectorMonApp, ui: &mut egui::Ui, cur: Option<&str>) -> Option<String> {
+    let mut out = None;
+    let rows: Vec<(usize, String, String, Vec<String>)> = app
+        .recipe
+        .entities
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let mut pts: Vec<String> = Vec::new();
+            if let Some(Ok(ee)) = app.ev.entities.get(i) {
+                pts = ee.geom.named_points().into_iter().map(|(n, _)| n).collect();
+                if let vmon_core::geom::Geom::Polyline { pts: q, closed } = ee.geom.base() {
+                    let n = q.len().saturating_sub(1) + usize::from(*closed && q.len() > 2);
+                    pts.extend((0..n).map(|k| format!("s{k}")));
+                }
+            }
+            (i, e.id.clone(), e.kind.clone(), pts)
+        })
+        .collect();
+    let (resp, _) = egui::containers::menu::MenuButton::new("▼").ui(ui, |ui| {
+        ui.label(RichText::new("図形・点・辺（s0 は p0→p1 の辺）を選びます").small().color(COLOR_DIM));
+        // 窓の下端までに収め、はみ出す分はスクロールで見せる（拘束の欄は左の欄の下の方にあるため）
+        let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 16.0).clamp(100.0, 300.0);
+        egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+            for (i, id, kind, pts) in &rows {
+                let r = ui.selectable_label(cur == Some(id.as_str()), format!("{id}  {}", kind_label(kind)));
+                if r.hovered() {
+                    app.highlight.push((*i, None));
+                }
+                if r.clicked() {
+                    out = Some(id.clone());
+                }
+                if pts.is_empty() {
+                    continue;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(14.0);
+                    for p in pts {
+                        let full = format!("{id}.{p}");
+                        let r = ui.selectable_label(cur == Some(full.as_str()), RichText::new(p).small().monospace());
+                        if r.hovered() {
+                            app.highlight.push((*i, (!p.starts_with('s')).then(|| p.clone())));
+                        }
+                        if r.clicked() {
+                            out = Some(full);
+                        }
+                    }
+                });
+            }
+        });
+    });
+    resp.on_hover_text("図形の一覧から選ぶ");
+    out
+}
+
 /// 点検 1 つ分の見出し（たためる）。問題がなければ ✔ と一緒にたたんで出す。
 fn check_block(ui: &mut egui::Ui, id: &str, title: &str, problems: usize, status: &str, hover: &str, body: impl FnOnce(&mut egui::Ui)) {
     let (mark, col) = if problems == 0 { ("✔", COLOR_OK) } else { ("●", COLOR_WARN) };
