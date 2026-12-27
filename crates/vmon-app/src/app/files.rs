@@ -179,6 +179,16 @@ impl VectorMonApp {
         }
     }
 
+    /// パラメータ `name` を動かすと描かれ方が変わる図形（パラメータ欄の行を指したときの強調用）。
+    pub fn param_affects(&mut self, name: &str) -> &[usize] {
+        let fresh = self.affects_cache.as_ref().is_some_and(|(r, n, _)| *r == self.rev && n == name);
+        if !fresh {
+            let v = vmon_core::edit::param_affects(&self.recipe, &self.ev, name);
+            self.affects_cache = Some((self.rev, name.to_string(), v));
+        }
+        &self.affects_cache.as_ref().unwrap().2
+    }
+
     /// 見た目の点検（線幅込みで崩れて見える形）。編集のたびに作り直す。
     /// 図形どうしの組を調べるので図形が多いと重い。前回 LOOKS_SLOW 以上かかったときだけ、
     /// 編集が続いている間（最後の編集から RANGES_WAIT）は前の結果のまま待つ。bool は「前の結果のまま」。

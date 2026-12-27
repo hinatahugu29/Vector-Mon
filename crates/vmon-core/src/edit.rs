@@ -852,6 +852,44 @@ pub fn param_dependencies(recipe: &Recipe, entity: usize, keys: &[String]) -> Ve
     out
 }
 
+/// パラメータ `name` を少し動かすと描かれ方が変わる図形（番号の昇順）。
+/// 式・`style`・モディファイア・式のパラメータを通した間接の影響もまとめて拾う。
+/// 今の値の近くで変わるものだけなので、`min(…)` などで今は効いていない図形は入らない。
+/// 刻み（`step`）があればその分、なければ値の 1%（最低 0.01）だけ上下に動かして比べる。
+pub fn param_affects(recipe: &Recipe, ev: &Evaluation, name: &str) -> Vec<usize> {
+    use crate::eval::SceneItem;
+    let Some(i) = recipe.parameters.0.iter().position(|p| p.name == name) else { return Vec::new() };
+    let Some(v) = ev.param(name) else { return Vec::new() };
+    let d = recipe.parameters.0[i].step.filter(|s| *s > 0.0).unwrap_or(0.01 * v.abs().max(1.0));
+    let by_entity = |scene: &[SceneItem]| {
+        let mut m: std::collections::BTreeMap<usize, Vec<SceneItem>> = Default::default();
+        for it in scene {
+            let mut it = it.clone();
+            // 線のない図形の線幅・線端は見た目に出ない
+            if it.style.stroke == crate::eval::Paint::None {
+                it.style.width = 0.0;
+                it.style.cap = crate::eval::ResolvedStyle::default().cap;
+                it.style.join = crate::eval::ResolvedStyle::default().join;
+            }
+            m.entry(it.entity).or_default().push(it);
+        }
+        m
+    };
+    let base = by_entity(&ev.scene);
+    let mut out = std::collections::BTreeSet::new();
+    for dv in [d, -d] {
+        let mut r = recipe.clone();
+        r.parameters.0[i].value = Num::Lit(v + dv);
+        let moved = by_entity(&crate::evaluate(&r).scene);
+        for k in base.keys().chain(moved.keys()) {
+            if base.get(k) != moved.get(k) {
+                out.insert(*k);
+            }
+        }
+    }
+    out.into_iter().filter(|k| *k < recipe.entities.len()).collect()
+}
+
 /// パラメータ調整ドラッグ（Shift+ドラッグ）。代表点 `handle_name` が `to` に近づくように、
 /// その点の式が依存しているパラメータを動かす。式はそのまま残り、設計意図（関係）は壊れない。
 /// 変えたパラメータと値を返す。`start` はドラッグ開始時のレシピ。

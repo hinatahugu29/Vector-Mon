@@ -424,3 +424,34 @@ fn unknown_fields_survive_round_trip() {
     let set = vmon_core::set::IconSet::from_json_str(r#"{ "format": "vector-mon/set", "version": 1, "future_set": "x" }"#).unwrap();
     assert!(set.to_json_pretty().contains("\"future_set\""));
 }
+
+#[test]
+fn param_affects_finds_direct_indirect_style_and_modifier_users() {
+    use vmon_core::edit::param_affects;
+    let r = Recipe::from_json_str(
+        r#"{ "format": "vector-mon/recipe", "version": 1, "canvas": { "width": 24, "height": 24 },
+             "parameters": {
+               "pad": { "value": 2 }, "inner": { "value": "$pad + 2" }, "sw": { "value": 2 },
+               "n": { "value": 6, "min": 3, "max": 12, "step": 1 }, "unused": { "value": 5 },
+               "cap": { "value": 30 }
+             },
+             "style": { "stroke": "currentColor", "fill": "none", "stroke_width": "$sw" },
+             "entities": [
+               { "id": "a", "type": "rect", "x": "$pad", "y": "$pad", "w": 10, "h": 10 },
+               { "id": "b", "type": "circle", "cx": "@a.right + $inner", "cy": 12, "r": "min(2, $cap)" },
+               { "id": "c", "type": "line", "x1": 2, "y1": 20, "x2": 6, "y2": 20 },
+               { "id": "t", "type": "rect", "x": 11, "y": 1, "w": 2, "h": 3, "style": { "fill": "currentColor", "stroke": "none" } }
+             ],
+             "modifiers": [{ "type": "rotate_array", "entities": ["t"], "count": "$n", "cx": 12, "cy": 12 }] }"#,
+    )
+    .unwrap();
+    let ev = vmon_core::evaluate(&r);
+    let names = |v: Vec<usize>| v.into_iter().map(|i| r.entities[i].id.clone()).collect::<Vec<_>>();
+    assert_eq!(names(param_affects(&r, &ev, "pad")), ["a", "b"], "b は @a と $inner を通して");
+    assert_eq!(names(param_affects(&r, &ev, "inner")), ["b"], "式のパラメータも");
+    assert_eq!(names(param_affects(&r, &ev, "sw")), ["a", "b", "c"], "style の線幅（塗りだけの t は変わらない）");
+    assert_eq!(names(param_affects(&r, &ev, "n")), ["t"], "モディファイアの個数");
+    assert!(param_affects(&r, &ev, "unused").is_empty());
+    assert!(param_affects(&r, &ev, "cap").is_empty(), "min で今は効いていない");
+    assert!(param_affects(&r, &ev, "nope").is_empty());
+}

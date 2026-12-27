@@ -109,7 +109,10 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
             for (k, &i) in idx.iter().enumerate() {
                 let prev = k.checked_sub(1).map(|k| idx[k]);
                 let next = idx.get(k + 1).copied();
-                param_row(ui, app, i, prev, next, acts);
+                let r = ui.scope(|ui| param_row(ui, app, i, prev, next, acts)).response;
+                if ui.rect_contains_pointer(r.rect) {
+                    acts.hovered = Some(i);
+                }
             }
         };
         match group {
@@ -122,7 +125,12 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
             }
         }
     }
-    let ParamActs { share, remove, moved, rename, regroup } = acts;
+    let ParamActs { share, remove, moved, rename, regroup, hovered } = acts;
+    if let Some(i) = hovered {
+        let name = app.recipe.parameters.0[i].name.clone();
+        let hl: Vec<(usize, Option<String>)> = app.param_affects(&name).iter().map(|e| (*e, None)).collect();
+        app.highlight.extend(hl);
+    }
     if let Some((i, g)) = regroup {
         app.edit(None, |r| r.parameters.0[i].group = g);
     }

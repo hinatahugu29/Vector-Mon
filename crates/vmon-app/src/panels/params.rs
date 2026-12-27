@@ -11,6 +11,8 @@ pub(super) struct ParamActs {
     pub(super) rename: Option<(String, String)>,
     /// (パラメータの番号, 新しい見出し)
     pub(super) regroup: Option<(usize, Option<String>)>,
+    /// 指している行（その行のパラメータで変わる図形をキャンバスで強調する）
+    pub(super) hovered: Option<usize>,
 }
 
 /// パラメータ 1 行（名前・値・並べ替え・削除と、スライダー）。`prev` `next` は同じ見出しの中の前後。

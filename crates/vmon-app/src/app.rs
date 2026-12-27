@@ -122,6 +122,8 @@ pub struct VectorMonApp {
     /// 見た目の点検のキャッシュ（rev が変わったら作り直す）。
     /// 3 つ目は作るのにかかった時間（重いレシピでは、編集が続く間は作り直さない）。
     looks_cache: Option<(u64, vmon_core::looks::LookReport, Duration)>,
+    /// パラメータで変わる図形のキャンバス強調用（rev とパラメータ名ごと）。
+    affects_cache: Option<(u64, String, Vec<usize>)>,
     /// 範囲の両端の点検のキャッシュ（rev が変わったら作り直す）。
     ranges_cache: Option<(u64, vmon_core::ranges::RangeReport)>,
     /// 最後にレシピを作り直した時刻（範囲の両端の点検を、編集が止まるまで待たせる）。
@@ -190,6 +192,7 @@ impl VectorMonApp {
             new_mod_kind: "subtract".into(),
             outline_cache: None,
             looks_cache: None,
+            affects_cache: None,
             ranges_cache: None,
             edited_at: Instant::now(),
             new_constraint: vmon_core::recipe::Constraint {
