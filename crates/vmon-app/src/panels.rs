@@ -408,6 +408,27 @@ pub fn right_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Contex
         }
         ui.label(RichText::new(info).color(COLOR_DIM).small());
     }
+    if ui
+        .button("合成した形をパスにする")
+        .on_hover_text("線の輪郭と切り抜きを合わせた形を、1 つのパスの図形（塗り）として足します。選んでいる図形があればその図形だけ、なければ描かれている全部を合成し、元の図形は非表示にします（曲線は折れ線になり、寸法の式はなくなります）")
+        .clicked()
+    {
+        app.merge_to_path();
+    }
+    ui.horizontal(|ui| {
+        let id = ui.scope_id().with("offset_amount");
+        let (mut d, mut round) = ui.data_mut(|m| *m.get_temp_mut_or(id, (1.0f64, true)));
+        ui.add(egui::DragValue::new(&mut d).speed(0.05).range(-12.0..=12.0).prefix("幅 "));
+        ui.checkbox(&mut round, "角を丸く");
+        ui.data_mut(|m| m.insert_temp(id, (d, round)));
+        if ui
+            .button("広げた形を足す")
+            .on_hover_text("合成した形（選んでいる図形、なければ全部）を、幅だけ外へ広げた形をパスとして足します。幅が負なら内へ縮めます。元の図形は残ります")
+            .clicked()
+        {
+            app.add_offset_path(d, round);
+        }
+    });
     ui.horizontal(|ui| {
         if ui.button("PNG を書き出す...").clicked() {
             app.export_png();

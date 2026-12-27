@@ -1375,6 +1375,35 @@ mod tests {
     }
 
     #[test]
+    fn merging_the_selection_into_a_path_hides_the_originals() {
+        let mut app = app_with(
+            r#"{ "id": "a", "type": "circle", "cx": 6, "cy": 6, "r": 3 },
+               { "id": "b", "type": "line", "x1": 2, "y1": 18, "x2": 20, "y2": 18 },
+               { "id": "c", "type": "rect", "x": 14, "y": 2, "w": 6, "h": 6 }"#,
+        );
+        app.set_selection(&[0, 1], None);
+        app.merge_to_path();
+        assert_eq!(app.recipe.entities.len(), 4);
+        let m = &app.recipe.entities[3];
+        assert_eq!((m.kind.as_str(), m.id.as_str()), ("path", "merged1"));
+        assert!(app.recipe.entities[0].hidden && app.recipe.entities[1].hidden && !app.recipe.entities[2].hidden);
+        assert_eq!(app.selected, Some(3));
+        assert!(app.ev.entities[3].as_ref().unwrap().geom.contains(p(10.0, 18.0)), "線の輪郭が入る");
+        let (ok, msg, _) = app.status.clone().unwrap();
+        assert!(ok && msg.contains("元の 2 個"), "{msg}");
+        // 広げた形を足す（元はそのまま）
+        app.set_selection(&[2], None);
+        app.add_offset_path(1.0, false);
+        let g = app.recipe.entities.last().unwrap();
+        assert_eq!(g.id, "grown1");
+        assert!(!app.recipe.entities[2].hidden);
+        assert!(app.ev.entities[4].as_ref().unwrap().geom.contains(p(13.2, 1.2)), "矩形の線（幅 2）の外側からさらに 1");
+        app.add_offset_path(-9.0, false);
+        assert_eq!(app.recipe.entities.len(), 5, "縮めすぎたら足さない");
+        assert!(!app.status.clone().unwrap().0);
+    }
+
+    #[test]
     fn circle_and_ellipse_drawing() {
         // 楕円: 中心から角へ
         let mut app = app_with("");

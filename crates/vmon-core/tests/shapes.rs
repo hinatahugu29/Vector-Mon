@@ -613,3 +613,62 @@ fn smoothing_and_straightening_a_path() {
     assert!(n[1].ox.is_some());
     assert!(outline(&evaluate(&r), 0.05).contour_count() >= 1, "線の輪郭にもできる");
 }
+
+#[test]
+fn merged_outline_becomes_a_path_with_holes() {
+    use vmon_core::outline::{outline_of, outline_to_path};
+    // 線だけの円（輪）と、塗った矩形から円で切り抜いたもの
+    let mut r = recipe(
+        r#"{ "id": "ring", "type": "circle", "cx": 6, "cy": 6, "r": 4 },
+           { "id": "box", "type": "rect", "x": 12, "y": 12, "w": 10, "h": 10, "style": { "fill": "currentColor", "stroke": "none" } }"#,
+    );
+    let ev = evaluate(&r);
+    let o = outline_of(&ev, Some(&[0]), 0.02);
+    let e = outline_to_path(&o, "merged1".into()).expect("形がある");
+    assert_eq!(e.paths.as_ref().unwrap().len(), 2, "輪は外周と穴");
+    r.entities.push(e);
+    let g = geom(&r, 2);
+    assert!(g.contains(p(6.0, 2.0)) && g.contains(p(10.0, 6.0)), "線のところは内側");
+    assert!(!g.contains(p(6.0, 6.0)), "輪の穴は外");
+    assert!(!g.contains(p(17.0, 17.0)), "選んでいない矩形は入らない");
+    // 矩形は 4 点に省かれる（一直線に並んだ点を残さない）
+    let o = outline_of(&ev, Some(&[1]), 0.02);
+    let e = outline_to_path(&o, "m".into()).unwrap();
+    assert_eq!(e.paths.as_ref().unwrap()[0].nodes.len(), 4);
+    assert_eq!(e.style.fill.as_deref(), Some("currentColor"));
+    // 形がなければ None
+    assert!(outline_to_path(&outline_of(&ev, Some(&[]), 0.02), "x".into()).is_none());
+}
+
+#[test]
+fn offsetting_a_closed_shape_out_and_in() {
+    use vmon_core::outline::{offset_outline, outline_of, outline_to_path};
+    let mut r = recipe(r#"{ "id": "box", "type": "rect", "x": 6, "y": 6, "w": 12, "h": 12, "style": { "fill": "currentColor", "stroke": "none" } }"#);
+    let o = outline_of(&evaluate(&r), None, 0.02);
+    // 外へ 2: 角をとがらせると 16 × 16 の正方形
+    let out = outline_to_path(&offset_outline(&o, 2.0, false), "grow".into()).unwrap();
+    let nodes = &out.paths.as_ref().unwrap()[0].nodes;
+    assert_eq!(nodes.len(), 4, "{nodes:?}");
+    let xs: Vec<f64> = nodes.iter().map(|n| lit(&Some(n.x.clone()))).collect();
+    assert!(xs.iter().all(|x| (x - 4.0).abs() < 1e-3 || (x - 20.0).abs() < 1e-3), "{xs:?}");
+    // 角を丸くすると角の外の点は入らない
+    let round = outline_to_path(&offset_outline(&o, 2.0, true), "g2".into()).unwrap();
+    // 内へ 3: 6 × 6
+    let inn = outline_to_path(&offset_outline(&o, -3.0, false), "shrink".into()).unwrap();
+    r.entities.push(out);
+    r.entities.push(round);
+    r.entities.push(inn);
+    assert!(geom(&r, 1).contains(p(4.2, 4.2)) && !geom(&r, 2).contains(p(4.2, 4.2)));
+    assert!(geom(&r, 2).contains(p(4.2, 12.0)));
+    let g = geom(&r, 3);
+    assert!(g.contains(p(9.2, 9.2)) && !g.contains(p(8.8, 12.0)) && !g.contains(p(15.2, 12.0)));
+    // 内へ広げすぎると消える
+    assert!(outline_to_path(&offset_outline(&o, -7.0, false), "x".into()).is_none());
+}
+
+fn lit(n: &Option<Num>) -> f64 {
+    match n {
+        Some(Num::Lit(v)) => *v,
+        other => panic!("{other:?}"),
+    }
+}

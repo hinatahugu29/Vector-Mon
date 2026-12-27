@@ -444,6 +444,60 @@ impl VectorMonApp {
         }
     }
 
+    /// 合成した形（線の輪郭・切り抜き込み）をパスの図形にして足し、元の図形は隠す。選択があればその図形だけ。
+    pub fn merge_to_path(&mut self) {
+        let sel = self.selection();
+        let only = (!sel.is_empty()).then_some(sel);
+        let o = vmon_core::outline::outline_of(&self.ev, only.as_deref(), vmon_core::outline::DEFAULT_TOL);
+        let id = self.recipe.fresh_id("merged");
+        let Some(e) = vmon_core::outline::outline_to_path(&o, id.clone()) else {
+            self.set_status(false, "合成する形がありません（描かれている図形がないか、線も塗りもありません）");
+            return;
+        };
+        let targets: Vec<usize> = match only {
+            Some(s) => s,
+            None => self.recipe.entities.iter().enumerate().filter(|(_, e)| !e.construction && !e.hidden).map(|(i, _)| i).collect(),
+        };
+        let (subs, nodes) = (e.paths.as_ref().map_or(0, Vec::len), e.paths.iter().flatten().map(|s| s.nodes.len()).sum::<usize>());
+        self.edit(None, |r| {
+            for &i in &targets {
+                r.entities[i].hidden = true;
+            }
+            r.entities.push(e);
+        });
+        self.set_selection(&[self.recipe.entities.len() - 1], None);
+        let mut msg = format!(
+            "合成した形をパス「{id}」にしました（部分 {subs}・節点 {nodes}。元の {} 個の図形は非表示にしました。曲線は折れ線になり、寸法の式はなくなります。Ctrl+Z で戻せます）",
+            targets.len()
+        );
+        for n in &o.notes {
+            msg.push_str(&format!(" / {n}"));
+        }
+        self.set_status(true, msg);
+    }
+
+    /// 合成した形を `d` だけ外へ（負なら内へ）広げた形を、パスの図形として足す（元の図形は残す）。選択があればその図形だけ。
+    pub fn add_offset_path(&mut self, d: f64, round: bool) {
+        let sel = self.selection();
+        let only = (!sel.is_empty()).then_some(sel);
+        let o = vmon_core::outline::outline_of(&self.ev, only.as_deref(), vmon_core::outline::DEFAULT_TOL);
+        if o.shapes.is_empty() {
+            self.set_status(false, "広げる形がありません（描かれている図形がないか、線も塗りもありません）");
+            return;
+        }
+        let id = self.recipe.fresh_id(if d >= 0.0 { "grown" } else { "shrunk" });
+        let Some(e) = vmon_core::outline::outline_to_path(&vmon_core::outline::offset_outline(&o, d, round), id.clone()) else {
+            self.set_status(false, format!("内へ {} 縮めると形がなくなります", vmon_core::recipe::fmt_num(-d)));
+            return;
+        };
+        self.edit(None, |r| r.entities.push(e));
+        self.set_selection(&[self.recipe.entities.len() - 1], None);
+        self.set_status(
+            true,
+            format!("{}形をパス「{id}」として足しました（元の図形はそのまま。曲線は折れ線になります）", if d >= 0.0 { format!("外へ {} 広げた", vmon_core::recipe::fmt_num(d)) } else { format!("内へ {} 縮めた", vmon_core::recipe::fmt_num(-d)) }),
+        );
+    }
+
     pub fn copy_outline_svg(&mut self, ctx: &egui::Context) {
         ctx.copy_text(vmon_core::outline::to_outline_svg(&self.ev, &self.recipe.name, vmon_core::outline::DEFAULT_TOL));
         self.set_status(true, "輪郭 SVG（1 本のパス）をクリップボードへコピーしました");
