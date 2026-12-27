@@ -535,7 +535,7 @@ fn pixel_check(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         }
     })
     .response
-    .on_hover_text("水平・垂直の辺（線なら中心 ± 線幅/2、塗りなら縁）が、その大きさで整数の画素位置に来るかを調べます。斜めの線・曲線は対象外です");
+    .on_hover_text("水平・垂直の辺（線なら中心 ± 線幅/2、塗りなら縁）が、その大きさで整数の画素位置に来るかを調べます。斜めの線は対象外です。曲線は、接線が水平・垂直になる端（円の上下左右など）を目安として下に分けて出します");
     for n in &rep.notes {
         ui.label(RichText::new(n).color(COLOR_WARN).small());
     }
@@ -549,6 +549,19 @@ fn pixel_check(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         }
         if r.on_hover_text("クリックで選択").clicked() {
             app.selected = Some(issue.entity);
+        }
+    }
+    if !rep.curve_issues.is_empty() {
+        ui.label(RichText::new(format!("曲線の端（目安） {}", rep.curve_issues.len())).color(COLOR_DIM).small())
+            .on_hover_text("円の上下左右のように、曲線の接線が水平・垂直になるところ。ここが画素の境目からずれると、その近くが少しぼやけます。辺ほどはっきりにじまないので、気になるときだけ直します");
+        for issue in &rep.curve_issues {
+            let r = ui.add(egui::Label::new(RichText::new(format!("{}: {}", issue.id, issue.message)).color(COLOR_DIM).small()).sense(egui::Sense::click()));
+            if r.hovered() {
+                app.highlight.push((issue.entity, None));
+            }
+            if r.on_hover_text("クリックで選択").clicked() {
+                app.selected = Some(issue.entity);
+            }
         }
     }
 }

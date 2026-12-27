@@ -201,7 +201,7 @@ pub fn cubic_points(a: P, c1: P, c2: P, b: P, tol: f64) -> Vec<P> {
     (1..=n).map(|i| cubic_at(a, c1, c2, b, i as f64 / n as f64)).collect()
 }
 
-fn polar(c: P, r: f64, deg: f64) -> P {
+pub fn polar(c: P, r: f64, deg: f64) -> P {
     let (s, co) = deg.to_radians().sin_cos();
     p(c.x + r * co, c.y + r * s)
 }

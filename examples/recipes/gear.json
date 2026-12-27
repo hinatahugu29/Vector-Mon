@@ -9,7 +9,7 @@
     "teeth": { "value": 8, "min": 5, "max": 12, "step": 1 },
     "ring_r": { "value": 6, "min": 4, "max": 8, "step": 0.5 },
     "tooth_w": { "value": 4, "min": 1.5, "max": 5, "step": 0.25 },
-    "hole_r": { "value": 2.5, "min": 1, "max": 4, "step": 0.25 }
+    "hole_r": { "value": 3, "min": 1, "max": 4, "step": 0.25 }
   },
   "style": { "stroke": "currentColor", "fill": "none", "stroke_width": "$stroke_width", "cap": "round", "join": "round" },
   "entities": [

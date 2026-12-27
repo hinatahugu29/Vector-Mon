@@ -81,6 +81,9 @@ fn report(recipe: &Recipe) -> bool {
     for i in &rep.issues {
         println!("  [画素 {px}px] {}: {}", i.id, i.message);
     }
+    for i in &rep.curve_issues {
+        println!("  [画素 {px}px・曲線の端（目安）] {}: {}", i.id, i.message);
+    }
     for n in vmon_core::color::color_notes(recipe, &ev) {
         println!("  [色] {n}");
     }
