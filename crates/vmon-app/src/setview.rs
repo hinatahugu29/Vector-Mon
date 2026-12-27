@@ -50,6 +50,10 @@ pub struct SetState {
     thumbs: Vec<Option<Thumb>>,
     pub thumb_px: u32,
     pub export: ExportOptions,
+    /// バリエーションの窓を開いているか、足す名前の入力欄、帯のサムネイルに当てているもの（None なら元の値）。
+    pub variants_open: bool,
+    pub new_variant: String,
+    pub preview_variant: Option<usize>,
 }
 
 impl SetState {
@@ -82,7 +86,10 @@ impl VectorMonApp {
                     set_dirty: false,
                     thumbs: Vec::new(),
                     thumb_px: 48,
-                    export: ExportOptions { svg: true, outline_svg: false, png_sizes: Vec::new(), sprite: false, sheet: true, foreground: FG_ON_LIGHT },
+                    export: ExportOptions { sheet: true, foreground: FG_ON_LIGHT, ..Default::default() },
+                    variants_open: false,
+                    new_variant: String::new(),
+                    preview_variant: None,
                 };
                 st.reset_lists();
                 let first = st.icons.iter().position(|i| i.recipe.is_ok());
@@ -379,6 +386,13 @@ pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         });
         ui.checkbox(&mut st.export.sprite, "スプライト").on_hover_text("全アイコンの <symbol> を集めた sprite.svg（<use href=\"sprite.svg#名前\"/> で使う）");
         ui.checkbox(&mut st.export.sheet, "一覧ページ").on_hover_text("preview.html: 明・暗の背景と 16・24・32・48 px で並べた確認用のページ");
+        ui.checkbox(&mut st.export.types, "型定義").on_hover_text("icons.d.ts: アイコン名の型（TypeScript）。名前は sprite.svg の id と同じです");
+        if !st.set.variants.is_empty() {
+            ui.checkbox(&mut st.export.variants, "バリエーションも").on_hover_text("name-thin.svg のように、バリエーションごとのファイルも書き出します");
+        }
+        if ui.button("バリエーション...").on_hover_text("共通パラメータの一部を別の値にした、名前付きの組（細字・太字など）").clicked() {
+            st.variants_open = !st.variants_open;
+        }
         ui.separator();
         if ui.button("追加...").on_hover_text("レシピのファイルをセットに加える").clicked() {
             action = Some("add");
@@ -403,14 +417,17 @@ pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     let ppp = ctx.pixels_per_point();
     let mut budget = THUMBS_PER_FRAME;
     let mut pending = false;
+    let shown = st.preview_variant.and_then(|k| st.set.variants.get(k)).map(|v| st.set.with_variant(v));
     egui::ScrollArea::horizontal().show(ui, |ui| {
         ui.horizontal(|ui| {
             for i in 0..st.icons.len() {
                 // サムネイル: 開いているアイコンは編集中のレシピ、それ以外はセットの値を当てたもの
-                let applied = match (&st.icons[i].recipe, st.current == Some(i)) {
-                    (Ok(_), true) => Some(app.recipe.clone()),
-                    (Ok(r), false) => Some(st.set.apply(r)),
-                    (Err(_), _) => None,
+                // （バリエーションを見ているときは、開いているアイコンにもその値を当てる）
+                let applied = match (&st.icons[i].recipe, st.current == Some(i), &shown) {
+                    (Ok(r), _, Some(v)) => Some(v.apply(r)),
+                    (Ok(_), true, None) => Some(app.recipe.clone()),
+                    (Ok(r), false, None) => Some(st.set.apply(r)),
+                    (Err(_), _, _) => None,
                 };
                 let key = applied.as_ref().map(|r| r.to_json_pretty() + &px.to_string()).unwrap_or_default();
                 let cur = st.current == Some(i);
@@ -419,7 +436,7 @@ pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                     let old = st.thumbs[i].is_some() && !cur;
                     if !old || budget > 0 {
                         budget -= usize::from(old);
-                        st.thumbs[i] = Some(make_thumb(ctx, i, applied.as_ref(), px, key, cur.then_some(cur_looks)));
+                        st.thumbs[i] = Some(make_thumb(ctx, i, applied.as_ref(), px, key, (cur && shown.is_none()).then_some(cur_looks)));
                     } else {
                         pending = true;
                     }
@@ -488,6 +505,102 @@ pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     }
     if let Some(i) = open {
         app.open_set_icon(i);
+    }
+}
+
+/// バリエーションの窓: 名前の一覧と、共通パラメータのうち別の値にするもの。Undo の対象外（共通にする・外すと同じ）。
+pub fn variants_window(app: &mut VectorMonApp, ctx: &egui::Context) {
+    use vmon_core::recipe::Num;
+    use vmon_core::set::{Variant, check_variant_name};
+    let Some(st) = app.set.as_mut().filter(|s| s.variants_open) else { return };
+    let before = st.set.variants.clone();
+    let mut open = true;
+    let mut error = None;
+    egui::Window::new("バリエーション").open(&mut open).default_width(360.0).show(ctx, |ui| {
+        ui.label(RichText::new("印を付けた共通パラメータだけを、その値にします。印のないものは共通の値のままです。").color(COLOR_DIM).small());
+        if st.set.parameters.0.is_empty() {
+            ui.label("共通パラメータがありません。パラメータ欄の「共通に」で作ります。");
+        }
+        let mut remove = None;
+        for k in 0..st.set.variants.len() {
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&st.set.variants[k].name).strong());
+                let mut on = st.preview_variant == Some(k);
+                if ui.checkbox(&mut on, "帯で見る").on_hover_text("帯のサムネイルと点検の印を、この値で作ります（編集中のキャンバスは変わりません）").changed() {
+                    st.preview_variant = on.then_some(k);
+                }
+                if ui.small_button("×").on_hover_text("このバリエーションを消す").clicked() {
+                    remove = Some(k);
+                }
+            });
+            for p in &st.set.parameters.0 {
+                let list = &mut st.set.variants[k].parameters.0;
+                let at = list.iter().position(|q| q.name == p.name);
+                ui.horizontal(|ui| {
+                    let mut on = at.is_some();
+                    if ui.checkbox(&mut on, format!("${}", p.name)).changed() {
+                        match at {
+                            Some(j) => {
+                                list.remove(j);
+                            }
+                            // 範囲などは共通パラメータのものを使うので、値だけを持つ
+                            None => list.push(vmon_core::recipe::Param { name: p.name.clone(), value: p.value.clone(), min: None, max: None, step: None, group: None }),
+                        }
+                    } else if let Some(q) = at.map(|j| &mut list[j]) {
+                        match &mut q.value {
+                            Num::Lit(v) => {
+                                let (lo, hi) = (p.min.unwrap_or(f64::NEG_INFINITY), p.max.unwrap_or(f64::INFINITY));
+                                ui.add(egui::DragValue::new(v).speed(p.step.unwrap_or(0.1) / 4.0).range(lo..=hi).clamp_existing_to_range(false).max_decimals(4));
+                            }
+                            Num::Expr(s) => {
+                                ui.label(RichText::new(s.as_str()).monospace());
+                            }
+                        }
+                    }
+                    ui.label(RichText::new(format!("共通 {}", p.value.to_text())).color(COLOR_DIM).small());
+                });
+            }
+        }
+        // 画面で変えられない値（セットのファイルに書いた、共通でないパラメータと色）があることは知らせる
+        for v in &st.set.variants {
+            let mut others: Vec<String> = v.parameters.0.iter().filter(|q| st.set.parameters.get(&q.name).is_none()).map(|q| format!("${} = {}", q.name, q.value.to_text())).collect();
+            others.extend(v.colors.iter().map(|(k, c)| format!("色 ${k} = {c}")));
+            if !others.is_empty() {
+                ui.label(RichText::new(format!("{}: ほかに {}（セットのファイルで変えます）", v.name, others.join("、"))).color(COLOR_DIM).small());
+            }
+        }
+        if let Some(k) = remove {
+            st.set.variants.remove(k);
+            st.preview_variant = None;
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut st.new_variant).desired_width(140.0).hint_text("例: thin"));
+            if ui.button("足す").clicked() {
+                let name = st.new_variant.trim().to_string();
+                if let Err(m) = check_variant_name(&name) {
+                    error = Some(m);
+                } else if st.set.variants.iter().any(|v| v.name.eq_ignore_ascii_case(&name)) {
+                    error = Some(format!("バリエーション「{name}」はもうあります"));
+                } else {
+                    st.set.variants.push(Variant { name, ..Default::default() });
+                    st.new_variant.clear();
+                }
+            }
+        });
+    });
+    st.variants_open = open;
+    if st.set.variants.is_empty() {
+        st.export.variants = false;
+    }
+    if st.set.variants != before {
+        st.set_dirty = true;
+        app.dirty = true;
+        app.touch_autosave();
+    }
+    if let Some(m) = error {
+        app.set_status(false, m);
     }
 }
 

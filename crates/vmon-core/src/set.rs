@@ -21,6 +21,31 @@ pub struct SetCanvas {
     pub height: Option<f64>,
 }
 
+/// 名前付きのバリエーション（細字・太字など）。共通パラメータと色の一部を別の値にしたもの。
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Variant {
+    /// 書き出しのファイル名に付く名前（`gear-thin.svg` の `thin`）。
+    pub name: String,
+    #[serde(default)]
+    pub parameters: Params,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub colors: BTreeMap<String, String>,
+    /// 知らない項目（そのまま残す）。
+    #[serde(flatten, default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra: crate::recipe::Extra,
+}
+
+/// バリエーションの名前に使えるか。書き出しの `-outline`・`-16`（PNG の大きさ）と紛れる名前は断る。
+pub fn check_variant_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(format!("バリエーションの名前「{name}」は英数字・-・_ だけにしてください"));
+    }
+    if name.eq_ignore_ascii_case("outline") || name.chars().all(|c| c.is_ascii_digit()) {
+        return Err(format!("バリエーションの名前「{name}」は、輪郭 SVG や PNG の大きさのファイル名と紛れるので使えません"));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IconSet {
     pub format: String,
@@ -35,6 +60,9 @@ pub struct IconSet {
     /// 共通の色（パレット）。アイコンの同じ名前の色を上書きする。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub colors: BTreeMap<String, String>,
+    /// 名前付きのバリエーション（書き出しで `name-thin.svg` のように並べる）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<Variant>,
     /// アイコンのレシピ（セットのファイルからの相対パス）。
     #[serde(default)]
     pub icons: Vec<String>,
@@ -52,6 +80,7 @@ impl Default for IconSet {
             canvas: None,
             parameters: Params::default(),
             colors: BTreeMap::new(),
+            variants: Vec::new(),
             icons: Vec::new(),
             extra: BTreeMap::new(),
         }
@@ -67,7 +96,35 @@ impl IconSet {
         if set.version > 1 {
             return Err(format!("version {} のセットには対応していません（1 まで）", set.version));
         }
+        for (i, v) in set.variants.iter().enumerate() {
+            check_variant_name(&v.name)?;
+            if set.variants[..i].iter().any(|o| o.name.eq_ignore_ascii_case(&v.name)) {
+                return Err(format!("バリエーション「{}」が 2 つあります", v.name));
+            }
+        }
         Ok(set)
+    }
+
+    /// バリエーションの値を当てたセット（共通パラメータの範囲・刻み・見出しは元のまま）。
+    pub fn with_variant(&self, v: &Variant) -> IconSet {
+        let mut set = self.clone();
+        for p in &v.parameters.0 {
+            match set.parameters.get_mut(&p.name) {
+                Some(shared) => shared.value = p.value.clone(),
+                None => set.parameters.0.push(p.clone()),
+            }
+        }
+        set.colors.extend(v.colors.clone());
+        set
+    }
+
+    /// 書き出し・検査で回す組（ファイル名の後ろに付ける文字, 値を当てたセット）。先頭は元のセット。
+    pub fn editions(&self, with_variants: bool) -> Vec<(String, IconSet)> {
+        let mut v = vec![(String::new(), self.clone())];
+        if with_variants {
+            v.extend(self.variants.iter().map(|x| (format!("-{}", x.name), self.with_variant(x))));
+        }
+        v
     }
 
     pub fn to_json_pretty(&self) -> String {
@@ -181,7 +238,26 @@ pub struct ExportOptions {
     pub sprite: bool,
     /// 一覧の確認用ページ `preview.html`（明・暗の背景、いくつかの大きさ）。
     pub sheet: bool,
+    /// アイコン名の型 `icons.d.ts`（`sprite.svg` の id と同じ名前）。
+    pub types: bool,
+    /// セットのバリエーションも書き出す（`name-thin.svg` など）。
+    pub variants: bool,
     pub foreground: [u8; 4],
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self {
+            svg: true,
+            outline_svg: false,
+            png_sizes: Vec::new(),
+            sprite: false,
+            sheet: false,
+            types: false,
+            variants: false,
+            foreground: [17, 24, 39, 255],
+        }
+    }
 }
 
 /// セットのアイコンをまとめて書き出す。`name.svg` / `name-outline.svg` / `name.png`。
@@ -193,15 +269,25 @@ pub fn export_set(set: &IconSet, icons: &[SetIcon], dir: &Path, opts: &ExportOpt
         return rep;
     }
     let mut symbols: Vec<(String, String, f64, f64)> = Vec::new();
-    for icon in icons {
-        let name = icon.stem();
+    let editions = set.editions(opts.variants);
+    // 「gear-thin」というアイコンと gear の thin のように、名前がぶつかったら上書きせずに知らせる
+    let mut names = std::collections::HashSet::new();
+    for (icon, (suffix, set)) in icons.iter().flat_map(|i| editions.iter().map(move |e| (i, e))) {
+        let name = icon.stem() + suffix;
         let recipe = match &icon.recipe {
             Ok(r) => set.apply(r),
             Err(e) => {
-                rep.failed.push((name, e.clone()));
+                // 読めないアイコンは 1 回だけ知らせる
+                if suffix.is_empty() {
+                    rep.failed.push((name, e.clone()));
+                }
                 continue;
             }
         };
+        if !names.insert(name.to_lowercase()) {
+            rep.failed.push((name, "同じ名前のアイコン（かバリエーション）がもうあるので書き出しませんでした".into()));
+            continue;
+        }
         let ev = crate::evaluate(&recipe);
         let errs = ev.error_count();
         let bad = ev.constraints.iter().filter(|c| c.state != ConstraintState::Satisfied && recipe.constraints[c.index].enabled).count();
@@ -234,7 +320,7 @@ pub fn export_set(set: &IconSet, icons: &[SetIcon], dir: &Path, opts: &ExportOpt
         if let Some(e) = write_err {
             rep.failed.push((name.clone(), e));
         }
-        if opts.sprite || opts.sheet {
+        if opts.sprite || opts.sheet || opts.types {
             symbols.push((name.clone(), crate::svg::to_symbol(&ev, &recipe.name, &symbol_id(&name)), ev.width, ev.height));
         }
     }
@@ -249,12 +335,23 @@ pub fn export_set(set: &IconSet, icons: &[SetIcon], dir: &Path, opts: &ExportOpt
     if opts.sprite {
         write_file("sprite.svg", sprite.as_bytes());
     }
+    if opts.types {
+        write_file("icons.d.ts", types_dts(symbols.iter().map(|s| symbol_id(&s.0))).as_bytes());
+    }
     if opts.sheet {
         // ページ内のスプライトは display: none にしない（中の mask が描かれないブラウザがあるため）
         let inline = sprite.replacen("style=\"display: none\"", "width=\"0\" height=\"0\" style=\"position: absolute\"", 1);
         write_file("preview.html", preview_html(&set.name, &inline, &symbols).as_bytes());
     }
     rep
+}
+
+/// アイコン名の型だけの宣言（フレームワークや実行時のコードには触れない）。
+fn types_dts(ids: impl Iterator<Item = String>) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let list: Vec<String> = ids.filter(|i| seen.insert(i.clone())).map(|i| format!("\n  | \"{i}\"")).collect();
+    let union = if list.is_empty() { " never".to_string() } else { list.concat() };
+    format!("// Vector-Mon が書き出したファイルです（手で直しても、次の書き出しで上書きされます）。\n// 名前は sprite.svg の id と同じです: <use href=\"sprite.svg#名前\"/>\nexport type IconName ={union};\n")
 }
 
 /// スプライトの id（英数字・`-`・`_` 以外は `-`）。

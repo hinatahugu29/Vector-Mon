@@ -150,7 +150,8 @@ Vector-Mon は、アイコンを「図形の集まり」ではなく「寸法と
 - `$名前`: パラメータ。組み込み: `$width` `$height` `$cx`（幅/2）`$cy`（高さ/2）`$pad`（canvas.padding）
 - `@図形id.属性`: 他の図形の値
   - 寸法の項目: `@body.x`、`@lens.r`
-  - 派生値: 矩形 `right` `bottom` `cx` `cy`、円・円弧 `left` `right` `top` `bottom` `d`、直線 `length` `angle`、折れ線・円弧 `length`（全長・弧の長さ）、楕円 `left` `right` `top` `bottom`
+  - 端と中央: どの図形でも `left` `right` `top` `bottom` `cx` `cy`（線の太さは含まない。円弧は円全体の端。多角形・星の `cx` `cy` は書いた中心）
+  - 派生値: 円・円弧 `d`、直線 `length` `angle`、折れ線・円弧・パス `length`（全長・弧の長さ）
   - 代表点の座標: `@handle.p2.x`、`@body.tr.y`
 - 関数: `min(a,b)` `max(a,b)` `abs` `sqrt` `sin` `cos` `tan`（度） `atan2(y,x)`（度を返す） `round` `floor` `ceil`
 
@@ -176,7 +177,7 @@ Vector-Mon は、アイコンを「図形の集まり」ではなく「寸法と
 | `coincident` | `a`,`b`（点） | 一致 |
 | `concentric` | `a`,`b`（円・円弧） | 同心 |
 | `symmetric` | `a`,`b`（点）、`axis`（`vertical`=縦の線 / `horizontal`）、`at`（省略で中心） | 線対称 |
-| `equal` | `a`,`b`（`id.属性`、または線分の長さ・円の半径） | 等しい |
+| `equal` | `a`,`b`（`id.属性`、または線分の長さ・円の半径） | 等しい。端を揃えるときも使う（`"a": "body.left", "b": "lid.left"`） |
 | `distance` | `a`,`b`（点と点／点と線分）、`value`。`b` 省略で線分 `a` の長さ | 距離 |
 | `angle` | `a`（線分）、`value`（度）。`b` があれば a から b への角度 | 角度 |
 | `parallel` / `perpendicular` | `a`,`b`（線分） | 平行／垂直 |
@@ -253,7 +254,8 @@ AI は座標を正確に書けますが、線幅の分の太さまで含めた�
 
 アプリは複数のレシピに共通のパラメータを与えることがあります（例: `padding`・`stroke_width`・`radius`）。
 セットの中で直すときも、レシピは単体で成り立つように、共通の名前のパラメータを自分の `parameters` にも書いてください
-（値はセットの値で上書きされます）。
+（値はセットの値で上書きされます）。セットには、細字・太字などのバリエーション（共通パラメータの別の値）もあります。
+線幅などの共通の値が変わっても崩れないように、寸法は数値で決め打ちせず式で書いてください。
 
 ## 小さいサイズでの見え方
 

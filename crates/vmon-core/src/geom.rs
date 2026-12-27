@@ -283,6 +283,8 @@ impl Geom {
             (Geom::Rect { y, h, .. }, "bottom") => Some(y + h),
             (Geom::Rect { x, w, .. }, "cx") => Some(x + w / 2.0),
             (Geom::Rect { y, h, .. }, "cy") => Some(y + h / 2.0),
+            (Geom::Rect { x, .. }, "left") => Some(*x),
+            (Geom::Rect { y, .. }, "top") => Some(*y),
             (Geom::Circle { c, r } | Geom::Arc { c, r, .. }, n) => match n {
                 "left" => Some(c.x - r),
                 "right" => Some(c.x + r),
@@ -308,7 +310,13 @@ impl Geom {
                     })
                     .sum(),
             ),
+            // 曲線のあるパスの端は、節点でなく曲線の端
+            (Geom::Path { start, segs, .. }, "left" | "right" | "top" | "bottom" | "cx" | "cy") if segs.iter().any(|s| matches!(s, Seg::Cubic { .. })) => {
+                edge_of(&curve_extremes(*start, segs), name)
+            }
             (Geom::Path { base, .. }, n) => base.derived_scalar(n),
+            (Geom::Line { a, b }, n) => edge_of(&[*a, *b], n),
+            (Geom::Polyline { pts, .. }, n) => edge_of(pts, n),
             _ => None,
         }
     }
@@ -858,6 +866,51 @@ pub fn square_corner(a: P, b: P) -> P {
     let sx = if b.x < a.x { -1.0 } else { 1.0 };
     let sy = if b.y < a.y { -1.0 } else { 1.0 };
     p(a.x + sx * s, a.y + sy * s)
+}
+
+/// 点の集まりの端と中央（`left` / `right` / `top` / `bottom` / `cx` / `cy`）。
+fn edge_of(pts: &[P], name: &str) -> Option<f64> {
+    let first = pts.first()?;
+    let (mut lo, mut hi) = (*first, *first);
+    for q in pts {
+        lo = p(lo.x.min(q.x), lo.y.min(q.y));
+        hi = p(hi.x.max(q.x), hi.y.max(q.y));
+    }
+    match name {
+        "left" => Some(lo.x),
+        "right" => Some(hi.x),
+        "top" => Some(lo.y),
+        "bottom" => Some(hi.y),
+        "cx" => Some((lo.x + hi.x) / 2.0),
+        "cy" => Some((lo.y + hi.y) / 2.0),
+        _ => None,
+    }
+}
+
+/// 輪郭の節点と、3 次ベジェ曲線の上下左右の端（傾きが 0 になる点）。
+fn curve_extremes(start: P, segs: &[Seg]) -> Vec<P> {
+    let mut v = vec![start];
+    let mut last = start;
+    for s in segs {
+        if let Seg::Cubic { c1, c2, to } = s {
+            for (p0, p1, p2, p3) in [(last.x, c1.x, c2.x, to.x), (last.y, c1.y, c2.y, to.y)] {
+                // 導関数 a t² + b t + c = 0 の解
+                let a = -p0 + 3.0 * p1 - 3.0 * p2 + p3;
+                let b = 2.0 * (p0 - 2.0 * p1 + p2);
+                let c = p1 - p0;
+                let roots = if a.abs() < 1e-12 {
+                    if b.abs() < 1e-12 { vec![] } else { vec![-c / b] }
+                } else {
+                    let d = b * b - 4.0 * a * c;
+                    if d < 0.0 { vec![] } else { vec![(-b + d.sqrt()) / (2.0 * a), (-b - d.sqrt()) / (2.0 * a)] }
+                };
+                v.extend(roots.into_iter().filter(|t| *t > 0.0 && *t < 1.0).map(|t| cubic_at(last, *c1, *c2, *to, t)));
+            }
+        }
+        last = s.end();
+        v.push(last);
+    }
+    v
 }
 
 #[cfg(test)]

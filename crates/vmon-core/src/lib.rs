@@ -4,6 +4,7 @@
 //! SVG / PNG 書き出し、拘束の判定と限定ソルバー、キャンバス編集の補助もここに置く。
 
 pub mod ai;
+pub mod align;
 pub mod bake;
 pub mod clip;
 pub mod color;

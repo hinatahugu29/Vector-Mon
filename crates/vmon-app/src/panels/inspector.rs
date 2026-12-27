@@ -238,6 +238,7 @@ pub(super) fn inspector(app: &mut VectorMonApp, ui: &mut egui::Ui, i: usize) {
             app.edit(None, |r| r.entities[i].hidden = h);
         }
     });
+    align_section(app, ui, i);
     relate_section(app, ui, i);
     ui.label(RichText::new("スタイル（既定 = レシピ全体の既定に従う）").small());
     crate::style_ui::style_grid(app, ui, crate::style_ui::StyleTarget::Entity(i));
@@ -251,6 +252,45 @@ pub(super) fn field_step(key: &str, snap: f64) -> (f64, Option<f64>, Option<f64>
         "start" | "end" | "rotation" => (if snap > 0.0 { 15.0 } else { 1.0 }, None, None),
         "r" | "rx" | "ry" | "inner" | "round" => (if snap > 0.0 { snap } else { 0.1 }, Some(0.0), None),
         _ => (if snap > 0.0 { snap } else { 0.1 }, None, None),
+    }
+}
+
+/// 揃える・等間隔: 図形を 2 つ以上選んでいるときだけ出す（Ctrl+クリックの 2 つ目も数える）。
+pub(super) fn align_section(app: &mut VectorMonApp, ui: &mut egui::Ui, i: usize) {
+    use vmon_core::align::Edge;
+    let mut shapes = app.selection();
+    if let Some(j) = app.selected2.filter(|j| *j < app.recipe.entities.len() && !shapes.contains(j)) {
+        shapes.push(j);
+    }
+    if shapes.len() < 2 {
+        return;
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new(format!("揃える（{} 個、{} が基準）", shapes.len(), app.recipe.entities[i].id)).strong());
+    let mut edge = None;
+    let mut spread = None;
+    ui.horizontal_wrapped(|ui| {
+        for e in Edge::ALL {
+            if ui.small_button(e.label()).on_hover_text(format!("位置だけを動かして揃え、拘束 equal（{}）を付けます。線の太さは数えません", e.prop())).clicked() {
+                edge = Some(e);
+            }
+        }
+    });
+    ui.checkbox(&mut app.align_as_expr, "位置を式にする").on_hover_text("基準の図形を動かしても揃ったままになります（ドラッグでは動かせなくなります。「数値に固定」で戻せます）");
+    if shapes.len() > 2 {
+        ui.horizontal_wrapped(|ui| {
+            for (horizontal, label) in [(true, "横に等間隔"), (false, "縦に等間隔")] {
+                if ui.small_button(label).on_hover_text("間隔を新しいパラメータにして、手前の図形から順に「前の図形の端 + 間隔」の式で並べます").clicked() {
+                    spread = Some(horizontal);
+                }
+            }
+        });
+    }
+    if let Some(e) = edge {
+        app.align_shapes(&shapes, e);
+    }
+    if let Some(h) = spread {
+        app.distribute_shapes(&shapes, h);
     }
 }
 

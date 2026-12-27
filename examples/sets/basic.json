@@ -8,6 +8,10 @@
     "stroke_width": { "value": 2, "min": 1, "max": 3, "step": 0.25 },
     "radius": { "value": 2, "min": 0, "max": 4, "step": 0.5 }
   },
+  "variants": [
+    { "name": "thin", "parameters": { "stroke_width": 1.5 } },
+    { "name": "bold", "parameters": { "stroke_width": 2.5 } }
+  ],
   "icons": [
     "../recipes/folder.json",
     "../recipes/folder_add.json",

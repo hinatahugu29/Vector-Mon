@@ -83,7 +83,7 @@ fn export_writes_all_files_and_reports_missing() {
         recipe: Err("読めません".into()),
     });
     let dir = std::env::temp_dir().join(format!("vmon-set-test-{}", std::process::id()));
-    let opts = ExportOptions { svg: true, outline_svg: true, png_sizes: vec![32], sprite: false, sheet: false, foreground: [0, 0, 0, 255] };
+    let opts = ExportOptions { outline_svg: true, png_sizes: vec![32], ..Default::default() };
     let rep = export_set(&set, &icons, &dir, &opts);
     assert_eq!(rep.written.len(), 36);
     assert_eq!(rep.failed.len(), 1);
@@ -96,7 +96,7 @@ fn export_writes_all_files_and_reports_missing() {
 fn export_png_sizes_sprite_and_sheet() {
     let (set, icons) = load_set(&set_path()).unwrap();
     let dir = std::env::temp_dir().join(format!("vmon-set-sprite-{}", std::process::id()));
-    let opts = ExportOptions { svg: false, outline_svg: false, png_sizes: vec![16, 24], sprite: true, sheet: true, foreground: [0, 0, 0, 255] };
+    let opts = ExportOptions { svg: false, png_sizes: vec![16, 24], sprite: true, sheet: true, ..Default::default() };
     let rep = export_set(&set, &icons, &dir, &opts);
     assert!(rep.failed.is_empty(), "{:?}", rep.failed);
     // PNG 2 サイズ × 12 + sprite.svg + preview.html
@@ -117,6 +117,69 @@ fn export_png_sizes_sprite_and_sheet() {
     let html = std::fs::read_to_string(dir.join("preview.html")).unwrap();
     assert!(html.contains("<use href=\"#gear\"/>") && html.contains("class=\"dark\""));
     assert!(!html.contains("display: none"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const VARIANTS: &str = r##"[
+    { "name": "thin", "parameters": { "stroke_width": 1.5 } },
+    { "name": "bold", "parameters": { "stroke_width": 2.5, "nobody_uses_this": 1 }, "colors": { "accent": "#ff0000" } } ]"##;
+
+#[test]
+fn variants_override_only_their_values() {
+    let (mut set, icons) = load_set(&set_path()).unwrap();
+    set.variants = serde_json::from_str(VARIANTS).unwrap();
+    assert_eq!(IconSet::from_json_str(&set.to_json_pretty()).unwrap(), set, "往復");
+    let ed = set.editions(true);
+    assert_eq!(ed.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["", "-thin", "-bold"]);
+    assert_eq!(set.editions(false).len(), 1);
+    // 値だけが変わり、範囲と刻みは共通パラメータのまま
+    let (base, thin) = (set.parameters.get("stroke_width").unwrap(), ed[1].1.parameters.get("stroke_width").unwrap());
+    assert_eq!(thin.value, Num::Lit(1.5));
+    assert_eq!((thin.min, thin.max, thin.step), (base.min, base.max, base.step));
+    assert_eq!(ed[1].1.parameters.get("padding"), set.parameters.get("padding"));
+    let r = ed[2].1.apply(icons[0].recipe.as_ref().unwrap());
+    assert_eq!(evaluate(&r).default_style.width, 2.5);
+    assert!(r.parameters.get("nobody_uses_this").is_none(), "使っていないパラメータは足さない");
+    // バリエーションのないセットには書き足さない
+    assert!(!IconSet::default().to_json_pretty().contains("variants"));
+
+    let with = |v: &str| IconSet::from_json_str(&format!(r#"{{ "format": "vector-mon/set", "version": 1, "variants": [{v}] }}"#));
+    for bad in [r#"{ "name": "" }"#, r#"{ "name": "a/b" }"#, r#"{ "name": "16" }"#, r#"{ "name": "Outline" }"#, r#"{ "name": "a" }, { "name": "A" }"#] {
+        assert!(with(bad).is_err(), "{bad}");
+    }
+    assert!(with(r#"{ "name": "extra-bold_2" }"#).is_ok());
+}
+
+#[test]
+fn export_variants_and_types() {
+    let (mut set, mut icons) = load_set(&set_path()).unwrap();
+    set.variants = serde_json::from_str(VARIANTS).unwrap();
+    icons.truncate(4); // folder, folder_add, magnifier, gear
+    let dir = std::env::temp_dir().join(format!("vmon-set-variants-{}", std::process::id()));
+    let opts = ExportOptions { sprite: true, types: true, variants: true, ..Default::default() };
+    let rep = export_set(&set, &icons, &dir, &opts);
+    assert!(rep.failed.is_empty(), "{:?}", rep.failed);
+    assert_eq!(rep.written.len(), 4 * 3 + 2);
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+    assert_ne!(read("gear.svg"), read("gear-thin.svg"));
+    assert!(read("magnifier-thin.svg").contains("1.5") && read("magnifier-bold.svg").contains("2.5"));
+    // 型の名前とスプライトの id は、並びまで同じ
+    let quoted = |s: &str, key: &str| s.match_indices(key).map(|(i, _)| s[i + key.len()..].split('"').next().unwrap().to_string()).collect::<Vec<_>>();
+    let ids = quoted(&read("sprite.svg"), "<symbol id=\"");
+    let dts = read("icons.d.ts");
+    assert_eq!(quoted(&dts, "\n  | \""), ids);
+    assert_eq!(ids.len(), 12);
+    assert!(dts.contains("export type IconName =\n  | \"folder\"\n  | \"folder-thin\"") && dts.ends_with("\"gear-bold\";\n"), "{dts}");
+
+    // 名前がぶつかったら上書きしない（gear の thin と、gear-thin というアイコン）
+    let thin = read("gear-thin.svg");
+    let mut clash = icons[0].clone();
+    clash.path = PathBuf::from("gear-thin.json");
+    icons.push(clash);
+    let rep = export_set(&set, &icons, &dir, &opts);
+    assert_eq!(rep.failed.len(), 1, "{:?}", rep.failed);
+    assert_eq!(rep.failed[0].0, "gear-thin");
+    assert_eq!(read("gear-thin.svg"), thin);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -5,8 +5,8 @@ Vector-Mon の作業を、次の人（人でも AI でも）が続けられる�
 
 ## 1. いまの状態
 
-- ブランチは `main` だけ。作業はすべてコミットして `origin`（GitHub の hinatahugu29/Vector-Mon）に push 済み。
-- `cargo test --workspace` は 187 件すべて通る。`cargo clippy --workspace --all-targets` の警告は 0。
+- ブランチは `main` だけ。`origin` は GitHub の hinatahugu29/Vector-Mon。
+- `cargo test --workspace` は 198 件すべて通る。`cargo clippy --workspace --all-targets` の警告は 0。
 - リリースビルド（`target\release\vector-mon.exe`・`vector-mon-cli.exe`）は最後のコードで作り直してある。
 - CLI の `check --strict` は `examples/recipes/` のすべてと、`set examples/sets/essentials.json --strict`（20 アイコン）で通る。
 - リポジトリ直下の `agent-work-log.json` は、この作業で作ったものではない。中身には触れず、コミットもしていない。
@@ -23,8 +23,8 @@ Vector-Mon の作業を、次の人（人でも AI でも）が続けられる�
 ## 3. 読む順番
 
 1. [README.md](../README.md): できること・操作・CLI・MCP の一覧。
-2. [docs/design.md](design.md): 設計と、判断の理由。最近の判断は「6.9 ロードマップの第 1 段階」と「AI の返答の取り込み」の節。
-3. [docs/roadmap.md](roadmap.md): 外から出た機能の整理（10 項目）。済んだものに [x] と注記がある。
+2. [docs/design.md](design.md): 設計と、判断の理由。最近の判断は「6.9 ロードマップの第 1 段階」「6.10 揃える・バリエーション・型定義」と「AI の返答の取り込み」の節。
+3. [docs/roadmap.md](roadmap.md): 外から出た機能の整理（10 項目）。すべて [x] で、入れなかった部分は注記にある。
 4. [docs/manual-check.md](manual-check.md): 画面で確かめる手順書。□ が依頼主の確認待ち。
 5. [docs/recipe-guide.md](recipe-guide.md): チャット AI 向けのレシピの手引き。アプリと CLI に `include_str!` で埋め込んである。
 
@@ -33,7 +33,7 @@ Vector-Mon の作業を、次の人（人でも AI でも）が続けられる�
 - `crates/vmon-core`（GUI なし）: レシピ（`recipe.rs`）→ 式（`expr.rs`）→ 評価（`eval.rs`、モディファイアもここ）→ 拘束（`constraints.rs`・`solve.rs`・`bake.rs`）。
   書き出しは `svg.rs`・`render.rs`（PNG・一覧画像・違いの絵）・`outline.rs`（輪郭の合成）。
   点検は `pixel.rs`（画素の揃い）・`looks.rs`（見た目）・`ranges.rs`（範囲の両端）・`color.rs`（コントラスト）。
-  ほかに `edit.rs`（ハンドル・吸着・パラメータの影響）、`merge.rs`（AI の返答との違いと取り込み）、`import.rs`（SVG の読み込み）、`set.rs`（アイコンセット）。
+  ほかに `edit.rs`（ハンドル・吸着・パラメータの影響）、`align.rs`（揃える・等間隔）、`merge.rs`（AI の返答との違いと取り込み）、`import.rs`（SVG の読み込み）、`set.rs`（アイコンセット）。
 - `crates/vmon-app`（egui）: `app.rs` が状態。`app/` に窓・メニュー・ファイル、`canvas.rs` と `canvas/` にキャンバスと操作、`panels.rs` と `panels/` に左右の欄、`setview.rs` にセットの帯。
   アプリのテストは主に `canvas/tests.rs`（egui への入力を直接作って確かめる）。
 - `crates/vmon-cli`: `main.rs` に check・render・set・fix-request・import-svg・guide、`mcp.rs` に MCP サーバー（標準入出力の JSON-RPC）。
@@ -57,6 +57,7 @@ Vector-Mon の作業を、次の人（人でも AI でも）が続けられる�
 
 | コミット | 内容 |
 |---|---|
+| （9515ba1 の後） | 揃える・等間隔（`equal` の拘束か式で残す）、セットのバリエーション、`icons.d.ts`。拘束の「式に」が `equal` の項目名を無視していたのを直す |
 | f5210e5 | AI の返答の取り込みに、前後比較の絵（今・取り込んだ後・違い）と数の要約 |
 | 1737fb2 | 線形配列モディファイア `linear_array`（count・dx・dy）、サンプル「リスト」、SVG の translate、offset の amount の改名漏れを直す |
 | a0208cc | 表示メニューにキーライン |
@@ -70,17 +71,14 @@ Vector-Mon の作業を、次の人（人でも AI でも）が続けられる�
 
 ## 7. 残っていること
 
-### ロードマップの未着手（docs/roadmap.md）
-
-- **7. 複数選択の整列・均等配置（＋式化）**: design.md 6.9 では「数値で動かす整列より、揃える拘束を足す形がよい」と書いている。着手するなら、その方針を依頼主と確かめてから。
-- **8. 名前付きバリエーション（`variants`）と一括書き出し**: レシピの形が変わる。セットの保存（`split`）や範囲の点検との整合に注意。
-- **10. 開発向けコンポーネント出力（TS 型定義など）**: 出力の流儀が広がりやすいので、対象（React など）を先に決める。
-
 ### 一部だけ済んだもの
 
 - **4. MCP**: ツールは揃っていて標準入出力では確かめたが、実際の MCP クライアント（Claude Desktop など）につないでの確認はまだ。manual-check の 10-3〜10-6・11-6。
 - **6. 光学ウェイト**: 見送り（理由は design.md 6.9）。
 - **5. 前後比較**: 重ね合わせの切り替えは入れていない（3 枚並べる形にした）。
+- **7. 揃える**: 等間隔は式だけ（拘束では表さない）。横と縦の並びで参照の向きが逆になる組は、循環になるので断る。
+- **8. バリエーション**: セットだけ。単体のレシピにはない。画面で値を変えられるのは共通パラメータだけで、色はセットのファイルに書く。
+- **10. 開発向けの出力**: `icons.d.ts` の型だけ。React / Vue の部品は作っていない。
 - **9. 線形配列**: 終点での指定は入れていない（`dx` の式で書ける）。
 
 ### 画面でまだ見ていないもの（manual-check.md）
@@ -89,6 +87,7 @@ Vector-Mon の作業を、次の人（人でも AI でも）が続けられる�
 
 - 12 キーライン: 12-4（書き出しに入らない）・12-5（開き直しても残る）が未。
 - 13 線形配列: 13-2〜13-5 が未（タスクバーのメニューに画面を取られて止めた）。
+- 15 揃える・バリエーション・型定義: すべて未（自動テストと CLI では確かめてある）。
 - 14 前後比較: 14-4（拘束の数が赤くなる）・14-5（キャンバスの大きさが変わる）が未。どちらも自動テストでは確かめてある。
 
 ## 8. 知っておくとよいこと

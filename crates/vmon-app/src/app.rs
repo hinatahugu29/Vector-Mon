@@ -129,6 +129,8 @@ pub struct VectorMonApp {
     /// 最後にレシピを作り直した時刻（範囲の両端の点検を、編集が止まるまで待たせる）。
     edited_at: Instant,
     pub new_mod_kind: String,
+    /// 「揃える」で、拘束に加えて位置を式にする。
+    pub align_as_expr: bool,
     pub new_constraint: vmon_core::recipe::Constraint,
     /// 開いているアイコンセット（なければ単体のレシピを編集）。
     pub set: Option<crate::setview::SetState>,
@@ -172,6 +174,7 @@ impl VectorMonApp {
             dirty: false,
             selected: None,
             selected2: None,
+            align_as_expr: false,
             multi: Vec::new(),
             multi_for: None,
             highlight: Vec::new(),
@@ -243,6 +246,11 @@ impl VectorMonApp {
         true
     }
 
+    /// レシピ以外（セットのバリエーションなど）を変えたとき: 少し待って自動保存する。
+    pub fn touch_autosave(&mut self) {
+        self.autosave_due = Some(Instant::now() + Duration::from_secs(2));
+    }
+
     /// 連続操作の区切り（マウスを離したとき）。
     pub fn end_edit_group(&mut self) {
         self.edit_key = None;
@@ -299,6 +307,33 @@ impl VectorMonApp {
             .collect();
         self.edit(None, |cur| *cur = r);
         self.set_status(true, format!("{}: {}", rep.message, names.join(", ")));
+    }
+
+    /// 選んだ図形を、最初に選んだ図形に揃える（拘束を付け、`align_as_expr` なら位置も式にする）。
+    pub fn align_shapes(&mut self, shapes: &[usize], edge: vmon_core::align::Edge) {
+        let mut r = self.recipe.clone();
+        let rep = vmon_core::align::align(&mut r, shapes, edge, self.align_as_expr);
+        if r != self.recipe {
+            self.edit(None, |cur| *cur = r);
+        }
+        let mut msg = format!("{}を揃えました（{} 個）", edge.label(), rep.aligned.len());
+        if !rep.skipped.is_empty() {
+            let list: Vec<String> = rep.skipped.iter().map(|(id, m)| format!("{id}: {m}")).collect();
+            msg = format!("{}{}", if rep.aligned.is_empty() { String::new() } else { msg + "。" }, format_args!("揃えられなかった図形があります（{}）", list.join(" / ")));
+        }
+        self.set_status(rep.skipped.is_empty(), msg);
+    }
+
+    /// 選んだ図形を等間隔に並べる（間隔は新しいパラメータ）。
+    pub fn distribute_shapes(&mut self, shapes: &[usize], horizontal: bool) {
+        let mut r = self.recipe.clone();
+        match vmon_core::align::distribute(&mut r, shapes, horizontal) {
+            Ok(name) => {
+                self.edit(None, |cur| *cur = r);
+                self.set_status(true, format!("等間隔に並べました。間隔はパラメータ ${name} で変えられます"));
+            }
+            Err(m) => self.set_status(false, format!("等間隔にできませんでした: {m}")),
+        }
     }
 
     // ---- ファイル ----
@@ -560,6 +595,7 @@ impl eframe::App for VectorMonApp {
         self.import_notes_window(&ctx);
         self.ai_request_window(&ctx);
         self.text_path_window(&ctx);
+        crate::setview::variants_window(self, &ctx);
     }
 }
 

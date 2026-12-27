@@ -844,3 +844,60 @@ fn review_preview_shows_what_the_chosen_changes_do() {
     assert_ne!(b.1, a.1);
     assert!(d.is_none() && s.changed.is_none());
 }
+
+#[test]
+fn align_and_distribute_keep_relations_and_undo() {
+    let mut app = app_with(
+        r#"{ "id": "a", "type": "rect", "x": 2, "y": 2, "w": 4, "h": 4 },
+           { "id": "b", "type": "circle", "cx": 9, "cy": 8, "r": 2 },
+           { "id": "c", "type": "line", "x1": 20, "y1": 4, "x2": 22, "y2": 9 }"#,
+    );
+    let before = app.recipe.clone();
+    app.set_selection(&[0, 1, 2], Some(0));
+    let shapes = app.selection();
+    app.align_shapes(&shapes, vmon_core::align::Edge::Top);
+    assert_eq!(app.recipe.constraints.len(), 2);
+    assert_eq!(app.ev.entities[1].as_ref().unwrap().value("cy"), Some(4.0));
+    app.distribute_shapes(&shapes, true);
+    assert!(app.recipe.parameters.get("gap_x").is_some());
+    assert_eq!(app.ev.error_count(), 0);
+    // それぞれ 1 回の操作として戻せる
+    app.undo();
+    assert!(app.recipe.parameters.get("gap_x").is_none());
+    app.undo();
+    assert_eq!(app.recipe, before);
+
+    // 右の欄: 複数選んでいるときに揃えるの欄が出る（描いて落ちないこと）
+    let ctx = egui::Context::default();
+    for sel in [vec![0], vec![0, 1], vec![0, 1, 2]] {
+        app.set_selection(&sel, Some(0));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| crate::panels::right_panel(&mut app, ui, &ctx));
+        out.textures_delta.clear();
+    }
+}
+
+#[test]
+fn set_variants_show_in_bar_without_touching_the_recipe() {
+    let mut app = app_with("");
+    app.open_set(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/sets/basic.json"));
+    let recipe = app.recipe.clone();
+    assert_eq!(app.set.as_ref().unwrap().set.variants.len(), 2);
+    let ctx = egui::Context::default();
+    let frame = |app: &mut VectorMonApp| {
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0))), ..Default::default() }, |ui| {
+            crate::setview::set_bar(app, ui, &ctx);
+            crate::setview::variants_window(app, &ctx);
+        });
+        out.textures_delta.clear();
+    };
+    app.set.as_mut().unwrap().variants_open = true;
+    for k in [None, Some(0), Some(1), None] {
+        app.set.as_mut().unwrap().preview_variant = k;
+        for _ in 0..5 {
+            frame(&mut app);
+        }
+    }
+    // 見るだけでは、レシピもセットも変わらない
+    assert_eq!(app.recipe, recipe);
+    assert!(!app.dirty && !app.set.as_ref().unwrap().any_dirty());
+}

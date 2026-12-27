@@ -23,10 +23,12 @@ Vector-Mon CLI（試作）
   vector-mon-cli render <recipe.json | -> [--svg <path>] [--outline-svg <path>] [--png <path>] [--size N] [--fg #rrggbb]
       --outline-svg: 線を輪郭にし切り抜きと合成した、1 本のパスだけの SVG
       SVG / PNG を書き出す（--size は PNG の長辺ピクセル数、既定 512。--fg は currentColor の色）
-  vector-mon-cli set <set.json> [--out <dir>] [--no-svg] [--outline] [--png N[,N...]] [--sprite] [--sheet] [--fg #rrggbb] [--strict] [--json]
+  vector-mon-cli set <set.json> [--out <dir>] [--no-svg] [--outline] [--png N[,N...]] [--sprite] [--sheet] [--types] [--variants] [--fg #rrggbb] [--strict] [--json]
       アイコンセットの各アイコンを共通パラメータで評価して表示する。--out を付けると一括で書き出す
       （name.svg、--outline で name-outline.svg、--png で name.png。--png 16,24,32 なら name-16.png など）
       --sprite: 全アイコンの <symbol> を集めた sprite.svg、--sheet: 確認用の一覧ページ preview.html
+      --types: アイコン名の型 icons.d.ts（TypeScript。名前は sprite.svg の id と同じ）
+      --variants: セットの variants（細字・太字など）も検査し、name-thin.svg のように書き出す
       --strict・--json: check と同じ（JSON は icons にアイコンごとの報告、export に書き出しの結果）
   vector-mon-cli fix-request <recipe.json | -> [依頼の文]
       エラー・満たしていない拘束・にじむ辺と今のレシピを、チャット AI への修正依頼文として表示する
@@ -267,7 +269,7 @@ fn run() -> Result<bool, String> {
             let path = PathBuf::from(args.get(1).ok_or(USAGE)?);
             let (set, icons) = vmon_core::set::load_set(&path)?;
             let mut out: Option<PathBuf> = None;
-            let mut opts = vmon_core::set::ExportOptions { svg: true, outline_svg: false, png_sizes: Vec::new(), sprite: false, sheet: false, foreground: [17, 24, 39, 255] };
+            let mut opts = vmon_core::set::ExportOptions::default();
             let mut it = args[2..].iter();
             while let Some(a) = it.next() {
                 let mut val = || it.next().cloned().ok_or(format!("{a} の値がありません"));
@@ -283,6 +285,8 @@ fn run() -> Result<bool, String> {
                     }
                     "--sprite" => opts.sprite = true,
                     "--sheet" => opts.sheet = true,
+                    "--types" => opts.types = true,
+                    "--variants" => opts.variants = true,
                     "--fg" => opts.foreground = parse_hex(&val()?).ok_or("--fg は #rrggbb です")?,
                     _ => return Err(format!("不明なオプション {a}\n\n{USAGE}")),
                 }
@@ -291,18 +295,28 @@ fn run() -> Result<bool, String> {
             if !mode.json {
                 println!("セット「{}」: アイコン {}、共通パラメータ {}", set.name, icons.len(), common.join(" "));
             }
+            if opts.variants && set.variants.is_empty() {
+                return Err("このセットに variants がありません（--variants を外すか、セットのファイルに書いてください）".into());
+            }
+            let editions = set.editions(opts.variants);
             let mut ok = true;
             let mut list = Vec::new();
             for icon in &icons {
                 match &icon.recipe {
                     Ok(r) => {
-                        if !mode.json {
-                            println!("--- {}", icon.rel);
+                        for (suffix, set) in &editions {
+                            let variant = suffix.strip_prefix('-');
+                            if !mode.json {
+                                println!("--- {}{}", icon.rel, variant.map(|v| format!("（{v}）")).unwrap_or_default());
+                            }
+                            let (good, mut j) = report(&set.apply(r), &mode);
+                            ok &= good;
+                            j["file"] = serde_json::json!(icon.rel);
+                            if let Some(v) = variant {
+                                j["variant"] = serde_json::json!(v);
+                            }
+                            list.push(j);
                         }
-                        let (good, mut j) = report(&set.apply(r), &mode);
-                        ok &= good;
-                        j["file"] = serde_json::json!(icon.rel);
-                        list.push(j);
                     }
                     Err(e) => {
                         if !mode.json {

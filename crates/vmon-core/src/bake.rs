@@ -5,6 +5,7 @@
 //! 書き換えるのは数値（リテラル）の項目だけで、式の項目と `lock` の項目には触れない。
 //! 拘束そのものは確認用に残す。
 
+use crate::align::{Edge, place_exprs};
 use crate::eval::{Evaluation, evaluate};
 use crate::edit::{HandleKind, handles};
 use crate::recipe::{Num, Param, Recipe};
@@ -174,12 +175,25 @@ fn plan(recipe: &Recipe, ev: &Evaluation, c: &crate::recipe::Constraint, dst: &R
             Ok(fields(vec![(dst.index, kx, format!("@{s}.cx")), (dst.index, ky, format!("@{s}.cy"))]))
         }
         "equal" => {
-            let r = "r".to_string();
-            if geom_of(dst).and_then(|g| g.as_circle()).is_none() || geom_of(src).and_then(|g| g.as_circle()).is_none() {
-                return Err("等しいは円・円弧の半径どうしのときだけ式にできます".into());
+            // 項目を書いていない参照は、円・円弧なら半径（線分の長さは、直接の項目がないので式にできない）
+            let prop = |r: &Ref| -> Result<String, String> {
+                match r.point {
+                    Some(p) => Ok(p.to_string()),
+                    None if geom_of(r).and_then(|g| g.as_circle()).is_some() => Ok("r".into()),
+                    None => Err(format!("「{}」の長さは直接の項目ではないので式にできません", r.id)),
+                }
+            };
+            let (key, target) = (prop(dst)?, format!("@{s}.{}", prop(src)?));
+            if let Some(edge) = Edge::from_prop(&key) {
+                // 端・中央を揃える: 大きさはそのままで、位置を式にする
+                let w = place_exprs(recipe, ev, dst.index, edge, &target)?;
+                return Ok(fields(w.into_iter().map(|(k, t)| (dst.index, k, t)).collect()));
             }
-            need(&[&r])?;
-            Ok(fields(vec![(dst.index, r, format!("@{s}.r"))]))
+            if recipe.entities[dst.index].field(&key).is_none() {
+                return Err(format!("「{dst_id}.{key}」は直接の項目ではないので式にできません"));
+            }
+            need(&[&key])?;
+            Ok(fields(vec![(dst.index, key, target)]))
         }
         "point_on" => {
             let (kx, ky) = pkeys(dst)?;
