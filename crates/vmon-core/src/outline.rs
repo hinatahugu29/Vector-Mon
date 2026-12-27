@@ -11,8 +11,8 @@ use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::overlay::FloatOverlay;
 use tiny_skia::{Path, PathSegment};
 
-use crate::eval::{BoolOp, Cut, CutRef, Evaluation, Paint};
-use crate::geom::Affine;
+use crate::eval::{BoolOp, Cut, CutRef, Evaluation, Paint, SceneItem};
+use crate::geom::{Affine, Geom, Seg, p};
 use crate::recipe::{Entity, Node, Num, SubPath, fmt_num};
 use crate::render::{cut_style, geom_path, sk_stroke_of};
 
@@ -182,15 +182,29 @@ pub fn outline(ev: &Evaluation, tol: f64) -> Outline {
 
 /// `only` が Some なら、その図形（とモディファイアの複製）だけを合成する。
 pub fn outline_of(ev: &Evaluation, only: Option<&[usize]>, tol: f64) -> Outline {
-    let tol = tol.max(1e-4);
+    let items = ev.scene.iter().filter(|item| !item.construction && !item.cutter && !only.is_some_and(|o| !o.contains(&item.entity)));
+    let (total, mut colors) = area_of(items, &ev.cuts, tol);
     let mut notes = Vec::new();
+    colors.dedup();
+    if colors.len() > 1 {
+        notes.push("複数の色を使っていますが、1 色（currentColor）の形にまとめました".into());
+    }
+    if ev.background.is_some() {
+        notes.push("背景色は含めていません".into());
+    }
+    if ev.scene.iter().any(|i| !i.construction && !i.cutter && i.style.opacity < 1.0) {
+        notes.push("不透明度（opacity）は含めていません（すべて不透明の形にしました）".into());
+    }
+    Outline { shapes: total, notes }
+}
+
+/// 描画単位の集まりの描かれる範囲（塗り＋線の輪郭、切り抜き済み）を 1 つに合成する。使った色も返す。
+pub fn area_of<'a>(items: impl IntoIterator<Item = &'a SceneItem>, cuts: &[Cut], tol: f64) -> (Vec<Shape>, Vec<Paint>) {
+    let tol = tol.max(1e-4);
     let mut colors: Vec<Paint> = Vec::new();
     let mut total: Vec<Shape> = Vec::new();
     let mut cut_cache: Vec<(CutRef, Vec<Shape>)> = Vec::new();
-    for item in &ev.scene {
-        if item.construction || item.cutter || only.is_some_and(|o| !o.contains(&item.entity)) {
-            continue;
-        }
+    for item in items {
         let Some(path) = geom_path(&item.geom) else { continue };
         let mut area: Vec<Shape> = Vec::new();
         if item.style.fill != Paint::None {
@@ -202,7 +216,7 @@ pub fn outline_of(ev: &Evaluation, only: Option<&[usize]>, tol: f64) -> Outline 
             area = combine(&area, &stroke_area(&path, &item.style, item.transform, tol), OverlayRule::Union);
         }
         for cr in &item.cuts {
-            let Some(cut) = ev.cuts.get(cr.cut) else { continue };
+            let Some(cut) = cuts.get(cr.cut) else { continue };
             let shape = match cut_cache.iter().find(|(k, _)| k == cr) {
                 Some((_, s)) => s.clone(),
                 None => {
@@ -219,17 +233,25 @@ pub fn outline_of(ev: &Evaluation, only: Option<&[usize]>, tol: f64) -> Outline 
         }
         total = combine(&total, &area, OverlayRule::Union);
     }
-    colors.dedup();
-    if colors.len() > 1 {
-        notes.push("複数の色を使っていますが、1 色（currentColor）の形にまとめました".into());
+    (total, colors)
+}
+
+/// 合成した形を、閉じた折れ線の輪郭を並べたパスの形（`Geom::Path`）にする。形がなければ None。
+pub fn shapes_to_geom(shapes: &[Shape]) -> Option<Geom> {
+    let contours: Vec<&Contour> = shapes.iter().flatten().filter(|c| c.len() >= 3).collect();
+    let first = contours.first()?;
+    let pt = |q: &[f64; 2]| p(q[0], q[1]);
+    let start = pt(&first[0]);
+    let mut segs = Vec::new();
+    for (k, c) in contours.iter().enumerate() {
+        if k > 0 {
+            segs.push(Seg::Move(pt(&c[0])));
+        }
+        segs.extend(c[1..].iter().map(|q| Seg::Line(pt(q))));
+        segs.push(Seg::Close(pt(&c[0])));
     }
-    if ev.background.is_some() {
-        notes.push("背景色は含めていません".into());
-    }
-    if ev.scene.iter().any(|i| !i.construction && !i.cutter && i.style.opacity < 1.0) {
-        notes.push("不透明度（opacity）は含めていません（すべて不透明の形にしました）".into());
-    }
-    Outline { shapes: total, notes }
+    let base = Geom::Polyline { pts: first.iter().map(pt).collect(), closed: true };
+    Some(Geom::Path { start, segs, closed: false, base: Box::new(base) })
 }
 
 /// 合成した形を、レシピのパス（直線だけの閉じた部分パス）にする（ブーリアンの結果を図形に戻す）。
@@ -256,15 +278,19 @@ pub fn outline_to_path(o: &Outline, id: String) -> Option<Entity> {
 /// 合成した形を外へ `d`（負なら内へ）広げた形（閉じた形のオフセット）。角は `round` なら丸く、でなければとがらせる
 /// （とがりすぎる角は面取り）。i_overlay の OutlineOffset で計算する。
 pub fn offset_outline(o: &Outline, d: f64, round: bool) -> Outline {
+    Outline { shapes: offset_shapes(&o.shapes, d, round), notes: o.notes.clone() }
+}
+
+/// 形の集まりを外へ `d`（負なら内へ）広げる（[`offset_outline`] の中身）。
+pub fn offset_shapes(shapes: &[Shape], d: f64, round: bool) -> Vec<Shape> {
     use i_overlay::mesh::float::outline::offset::OutlineOffset;
     use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
-    if d.abs() < 1e-9 || o.shapes.is_empty() {
-        return o.clone();
+    if d.abs() < 1e-9 || shapes.is_empty() {
+        return shapes.to_vec();
     }
     let join = if round { LineJoin::Round(0.1) } else { LineJoin::Miter(0.2 * std::f64::consts::PI) };
     let style = OutlineStyle::new(d).line_join(join);
-    let shapes: Vec<Shape> = o.shapes.outline(&style);
-    Outline { shapes, notes: o.notes.clone() }
+    shapes.to_vec().outline(&style)
 }
 
 /// 閉じた折れ線から、前後の点を結ぶ線からのずれが `eps` 未満の点を省く。

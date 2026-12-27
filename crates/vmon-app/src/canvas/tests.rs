@@ -632,3 +632,19 @@ fn arc3_snaps_and_ctrl_locks_the_chord() {
     ends.sort_by(|a, b| a.x.total_cmp(&b.x));
     assert!(ends[0].dist(p(14.0, 16.0)) < 1e-6 && ends[1].dist(p(22.0, 16.0)) < 1e-6, "{ends:?}");
 }
+
+#[test]
+fn offset_modifier_follows_the_shape() {
+    let mut app = app_with(r#"{ "id": "dot", "type": "circle", "cx": 12, "cy": 12, "r": 4 }"#);
+    app.selected = Some(0);
+    app.add_offset_modifier(1.0, true);
+    assert_eq!(app.recipe.modifiers.len(), 1);
+    assert_eq!(app.recipe.modifiers[0].entities, ["dot"]);
+    let grown = |app: &VectorMonApp| app.ev.scene.iter().find(|it| it.copy).map(|it| it.geom.clone()).expect("広げた形");
+    // 線幅 2 の円（外側 5）をさらに 1 広げる
+    assert!(grown(&app).contains(p(17.8, 12.0)) && !grown(&app).contains(p(18.3, 12.0)));
+    // 元の円を大きくすると、広げた形もついてくる
+    drag(&mut app, p(16.0, 12.0), p(18.0, 12.0), false);
+    assert_eq!(lit(&app.recipe.entities[0].r), 6.0);
+    assert!(grown(&app).contains(p(19.8, 12.0)));
+}

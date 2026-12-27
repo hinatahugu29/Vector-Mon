@@ -837,7 +837,7 @@ pub struct Constraint {
 }
 
 /// モディファイアの種類（MVP で生成できるもの）。
-pub const MODIFIER_KINDS: &[&str] = &["mirror", "rotate_array", "subtract", "intersect"];
+pub const MODIFIER_KINDS: &[&str] = &["mirror", "rotate_array", "subtract", "intersect", "offset"];
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Modifier {
@@ -868,8 +868,15 @@ pub struct Modifier {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gap: Option<Num>,
     /// subtract / intersect: true なら型の図形も描く（既定は描かない）。
+    /// offset: false なら元の図形を描かず、広げた形だけにする（既定は描く）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep: Option<bool>,
+    /// offset: 広げる量（負なら内へ縮める。式可）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<Num>,
+    /// offset: 角の形（`round` = 丸く（既定）、`miter` = とがらせる。とがりすぎる角は面取り）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join: Option<String>,
     /// 知らない項目（そのまま残す）。
     #[serde(flatten, default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extra: Extra,

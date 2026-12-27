@@ -423,10 +423,17 @@ pub fn right_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Contex
         ui.data_mut(|m| m.insert_temp(id, (d, round)));
         if ui
             .button("広げた形を足す")
-            .on_hover_text("合成した形（選んでいる図形、なければ全部）を、幅だけ外へ広げた形をパスとして足します。幅が負なら内へ縮めます。元の図形は残ります")
+            .on_hover_text("合成した形（選んでいる図形、なければ全部）を、幅だけ外へ広げた形をパスとして足します。幅が負なら内へ縮めます。元の図形は残ります（足したパスは、元の図形を変えてもついてきません）")
             .clicked()
         {
             app.add_offset_path(d, round);
+        }
+        if ui
+            .button("モディファイアで")
+            .on_hover_text("同じ形を「広げた形」モディファイアとして足します。元の図形の寸法を変えると、広げた形もついてきます（幅はモディファイア欄で変えられます）")
+            .clicked()
+        {
+            app.add_offset_modifier(d, round);
         }
     });
     ui.horizontal(|ui| {

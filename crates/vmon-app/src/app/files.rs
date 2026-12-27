@@ -234,6 +234,31 @@ impl VectorMonApp {
         );
     }
 
+    /// 選んでいる図形（なければ描かれている全部）に「広げた形」モディファイアを足す（あとから寸法を変えてもついてくる）。
+    pub fn add_offset_modifier(&mut self, d: f64, round: bool) {
+        let sel = self.selection();
+        let ids: Vec<String> = if sel.is_empty() {
+            self.recipe.entities.iter().filter(|e| !e.hidden && !e.construction).map(|e| e.id.clone()).collect()
+        } else {
+            sel.iter().filter_map(|&i| self.recipe.entities.get(i)).map(|e| e.id.clone()).collect()
+        };
+        if ids.is_empty() {
+            self.set_status(false, "広げる図形がありません");
+            return;
+        }
+        let n = ids.len();
+        self.edit(None, |r| {
+            r.modifiers.push(vmon_core::recipe::Modifier {
+                kind: "offset".into(),
+                entities: ids,
+                amount: Some(vmon_core::recipe::Num::lit(d)),
+                join: (!round).then(|| "miter".into()),
+                ..Default::default()
+            })
+        });
+        self.set_status(true, format!("「広げた形」モディファイアを足しました（図形 {n}。幅と角はモディファイア欄で変えられます）"));
+    }
+
     pub fn copy_outline_svg(&mut self, ctx: &egui::Context) {
         ctx.copy_text(vmon_core::outline::to_outline_svg(&self.ev, &self.recipe.name, vmon_core::outline::DEFAULT_TOL));
         self.set_status(true, "輪郭 SVG（1 本のパス）をクリップボードへコピーしました");

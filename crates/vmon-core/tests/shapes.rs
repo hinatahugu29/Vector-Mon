@@ -3,7 +3,7 @@ use vmon_core::edit::{create_missing_param, promote_to_param};
 use vmon_core::eval::{Level, evaluate};
 use vmon_core::geom::{Geom, p};
 use vmon_core::outline::outline;
-use vmon_core::recipe::{Entity, Num, Recipe, replace_param_ref};
+use vmon_core::recipe::{Entity, Modifier, Num, Recipe, replace_param_ref};
 use vmon_core::render::geom_path;
 use vmon_core::svg::to_svg;
 
@@ -779,4 +779,86 @@ fn trimming_closed_shapes_and_paths() {
     assert!(errors(&bad).iter().any(|e| e.contains("部分パスが 1 つ")), "{:?}", errors(&bad));
     bad.entities[0].trim_end = None;
     assert!(errors(&bad).is_empty());
+}
+
+#[test]
+fn offset_modifier_follows_parameters_and_keeps_the_recipe() {
+    let mut r = recipe(
+        r##"{ "id": "dot", "type": "circle", "cx": 12, "cy": 12, "r": 4, "style": { "fill": "currentColor", "stroke": "none" } },
+           { "id": "sq", "type": "rect", "x": 2, "y": 2, "w": 4, "h": 4, "style": { "fill": "#ff0000", "stroke": "none" } }"##,
+    );
+    r.parameters.0.push(vmon_core::recipe::Param { name: "d".into(), value: Num::Lit(1.0), min: None, max: None, step: None, group: None });
+    r.modifiers.push(Modifier { kind: "offset".into(), entities: vec!["dot".into()], amount: Some(Num::Expr("$d".into())), ..Default::default() });
+    let ev = evaluate(&r);
+    assert!(errors(&r).is_empty(), "{:?}", errors(&r));
+    // 広げた形は元の図形の下（前）に入り、元の図形も描く
+    let k = ev.scene.iter().position(|it| it.copy).expect("広げた形");
+    assert_eq!(ev.scene[k].entity, 0);
+    assert!(!ev.scene[k + 1].copy && ev.scene[k + 1].entity == 0 && !ev.scene[k + 1].cutter);
+    let g = &ev.scene[k].geom;
+    assert!(g.contains(p(16.8, 12.0)) && !g.contains(p(17.3, 12.0)), "半径 4 + 1");
+    // パラメータを変えると広げた形も変わる（レシピは変わらない）
+    r.parameters.0.iter_mut().find(|p| p.name == "d").unwrap().value = Num::Lit(2.0);
+    let ev = evaluate(&r);
+    let g = &ev.scene.iter().find(|it| it.copy).unwrap().geom;
+    assert!(g.contains(p(17.8, 12.0)) && !g.contains(p(18.3, 12.0)));
+    // 内へ（負）
+    r.parameters.0.iter_mut().find(|p| p.name == "d").unwrap().value = Num::Lit(-1.0);
+    let ev = evaluate(&r);
+    let g = &ev.scene.iter().find(|it| it.copy).unwrap().geom;
+    assert!(g.contains(p(14.8, 12.0)) && !g.contains(p(15.3, 12.0)));
+    // keep: false なら元を描かない。角は miter でとがる、round で丸い
+    r.parameters.0.iter_mut().find(|p| p.name == "d").unwrap().value = Num::Lit(1.0);
+    r.modifiers[0].entities = vec!["sq".into()];
+    r.modifiers[0].keep = Some(false);
+    r.modifiers[0].join = Some("miter".into());
+    let ev = evaluate(&r);
+    assert!(ev.scene.iter().filter(|it| it.entity == 1 && !it.copy).all(|it| it.cutter));
+    let it = ev.scene.iter().find(|it| it.copy).unwrap();
+    assert!(it.geom.contains(p(1.1, 1.1)), "とがった角");
+    assert_eq!(it.style.fill, vmon_core::eval::Paint::parse("#ff0000").unwrap(), "元の塗りの色");
+    r.modifiers[0].join = None;
+    let ev = evaluate(&r);
+    assert!(!ev.scene.iter().find(|it| it.copy).unwrap().geom.contains(p(1.1, 1.1)), "丸い角");
+    // 書き出しにも入る
+    let svg = to_svg(&ev, "");
+    assert!(svg.contains("fill=\"#ff0000\""), "{svg}");
+    // まちがい
+    r.modifiers[0].join = Some("bevel".into());
+    assert!(errors(&r).iter().any(|e| e.contains("round / miter")));
+    r.modifiers[0].join = None;
+    r.modifiers[0].entities.clear();
+    assert!(errors(&r).iter().any(|e| e.contains("entities")));
+}
+
+#[test]
+fn offset_of_a_stroked_line_and_a_mirrored_copy() {
+    let mut r = recipe(r#"{ "id": "bar", "type": "line", "x1": 4, "y1": 6, "x2": 10, "y2": 6, "style": { "stroke": "currentColor", "stroke_width": 2, "cap": "butt" } }"#);
+    r.modifiers.push(Modifier { kind: "mirror".into(), entities: vec!["bar".into()], axis: Some("vertical".into()), at: Some(Num::Lit(12.0)), ..Default::default() });
+    r.modifiers.push(Modifier { kind: "offset".into(), entities: vec!["bar".into()], amount: Some(Num::Lit(1.0)), ..Default::default() });
+    assert!(errors(&r).is_empty(), "{:?}", errors(&r));
+    let ev = evaluate(&r);
+    let g = &ev.scene.iter().find(|it| it.copy && it.style.stroke == vmon_core::eval::Paint::None).expect("広げた形").geom;
+    // 線の幅 2 の外へ 1: 上下 2 まで
+    assert!(g.contains(p(7.0, 7.9)) && !g.contains(p(7.0, 8.2)));
+    // ミラーした複製（右側）も広げる
+    assert!(g.contains(p(17.0, 4.1)));
+    assert!(!g.contains(p(12.0, 6.0)), "間はつながらない");
+}
+
+#[test]
+fn later_modifiers_take_an_offset_only_with_all_its_sources() {
+    let mut r = recipe(
+        r#"{ "id": "a", "type": "circle", "cx": 6, "cy": 6, "r": 2, "style": { "fill": "currentColor", "stroke": "none" } },
+           { "id": "b", "type": "circle", "cx": 6, "cy": 14, "r": 2, "style": { "fill": "currentColor", "stroke": "none" } }"#,
+    );
+    r.modifiers.push(Modifier { kind: "offset".into(), entities: vec!["a".into(), "b".into()], amount: Some(Num::Lit(1.0)), ..Default::default() });
+    r.modifiers.push(Modifier { kind: "mirror".into(), entities: vec!["a".into()], at: Some(Num::Lit(12.0)), ..Default::default() });
+    let ev = evaluate(&r);
+    let grown: Vec<_> = ev.scene.iter().filter(|it| !it.sources.is_empty()).collect();
+    assert_eq!(grown.len(), 1, "a だけのミラーでは、a と b を合わせた広げた形は複製しない");
+    assert_eq!(grown[0].sources, [0, 1]);
+    r.modifiers[1].entities = vec!["a".into(), "b".into()];
+    let ev = evaluate(&r);
+    assert_eq!(ev.scene.iter().filter(|it| !it.sources.is_empty()).count(), 2, "両方ならミラーする");
 }

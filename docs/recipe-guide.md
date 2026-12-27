@@ -164,15 +164,15 @@ Vector-Mon は、アイコンを「図形の集まり」ではなく「寸法と
 
 ## モディファイア（modifiers）
 
-図形の複製を足す（mirror / rotate_array）か、図形を型で切り抜きます（subtract / intersect）。書いた順に適用されます。
+図形の複製を足す（mirror / rotate_array）、図形を型で切り抜く（subtract / intersect）、図形を広げた形を足す（offset）のどれかです。書いた順に適用されます。
 
 | type | 引数 |
 |---|---|
 | `mirror` | `entities: [id...]`、`axis`（`vertical`=左右反転 / `horizontal`=上下反転）、`at`（省略で中心） |
 | `rotate_array` | `entities: [id...]`、`count`（元を含む個数、式可）、`cx`,`cy`（省略で中心）、`step`（1 個ごとの角度、省略で 360/count） |
-
 | `subtract` | `entities: [id...]`（切られる図形）、`cutters: [id...]`（型の図形）、`gap`（型の範囲を外側へ広げる量、式可、省略で 0）、`keep`（true なら型も描く、省略で描かない） |
 | `intersect` | `subtract` と同じ引数。型の範囲の内側だけを残す |
+| `offset` | `entities: [id...]`（広げる図形）、`amount`（広げる量、式可、負なら内へ縮める、省略で 1）、`join`（`round`=角を丸く（省略時）/ `miter`=とがらせる）、`keep`（false なら元の図形を描かない、省略で描く） |
 
 左右対称のアイコンは、左半分を描いて `mirror` を使うと、片側の修正が反対側にも反映されます。
 
@@ -184,6 +184,10 @@ Vector-Mon は、アイコンを「図形の集まり」ではなく「寸法と
 ```json
 { "type": "subtract", "entities": ["body", "tab"], "cutters": ["badge"], "gap": "$gap", "keep": true }
 ```
+
+**広げた形（offset）**: 対象の図形の描かれる範囲（塗りと線の太さ、それまでの切り抜き・複製を含む）を合わせて `amount` だけ広げ、
+塗りの形として元の図形の下に描きます。色は最初の図形の塗り（なければ線）の色です。縁取り（アウトライン）や、
+細い線を太らせた形に使います。元の図形の寸法を変えると広げた形もついてきます。曲線は細かい折れ線で描きます。
 
 ## アイコンセット（参考）
 

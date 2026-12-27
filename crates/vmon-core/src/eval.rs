@@ -155,8 +155,17 @@ pub struct SceneItem {
     pub copy: bool,
     /// 掛かっている切り抜き（subtract / intersect）。
     pub cuts: Vec<CutRef>,
-    /// 切り抜きの型として使われ、描かれない図形なら true（keep: true のときは false）。
+    /// 描かない描画単位なら true（切り抜きの型、または keep: false の広げた形の元）。
     pub cutter: bool,
+    /// 広げた形（offset）なら、合わせた元の図形すべて。後のモディファイアは、これがすべて対象のときだけこの形にも掛かる。
+    pub sources: Vec<usize>,
+}
+
+impl SceneItem {
+    /// モディファイアの対象の図形の集まりに、この描画単位が入るか。
+    pub fn targeted_by(&self, targets: &HashSet<usize>) -> bool {
+        targets.contains(&self.entity) && self.sources.iter().all(|s| targets.contains(s))
+    }
 }
 
 /// 切り抜きの種類。
@@ -854,6 +863,7 @@ pub fn evaluate(recipe: &Recipe) -> Evaluation {
                 copy: false,
                 cuts: Vec::new(),
                 cutter: false,
+                sources: Vec::new(),
             });
         }
     }
@@ -958,13 +968,65 @@ pub fn evaluate(recipe: &Recipe) -> Evaluation {
             cuts.push(Cut { op, shapes, gap, modifier: mi });
             let keep = m.keep.unwrap_or(false);
             for it in scene.iter_mut() {
-                if targets.contains(&it.entity) {
+                if it.targeted_by(&targets) {
                     it.cuts.push(CutRef { cut: idx, transform: Affine::IDENTITY });
                 }
                 if !keep && cutter_set.contains(&it.entity) {
                     it.cutter = true;
                 }
             }
+            continue;
+        }
+        if m.kind == "offset" {
+            // 広げた形: 対象の図形（とそれまでの複製）の描かれる範囲を合成して広げ、塗りの形として足す
+            if m.entities.is_empty() {
+                diags.push(Diagnostic { level: Level::Error, place: place.clone(), message: "offset には entities（広げる図形）が要ります".into() });
+                continue;
+            }
+            let amount = num(&m.amount, 1.0, "amount", &mut diags);
+            let round = match m.join.as_deref() {
+                None | Some("round") => true,
+                Some("miter") => false,
+                Some(o) => {
+                    diags.push(Diagnostic { level: Level::Error, place: format!("{place}.join"), message: format!("join「{o}」は round / miter のどちらかです。round として扱います") });
+                    true
+                }
+            };
+            let sources: Vec<&SceneItem> = scene.iter().filter(|it| it.targeted_by(&targets) && !it.construction && !it.cutter).collect();
+            let mut source_ids: Vec<usize> = sources.iter().map(|it| it.entity).chain(sources.iter().flat_map(|it| it.sources.iter().copied())).collect();
+            source_ids.sort_unstable();
+            source_ids.dedup();
+            let Some(first) = sources.first() else {
+                diags.push(Diagnostic { level: Level::Warning, place: place.clone(), message: "広げる図形が評価できないか非表示のため、何もしません".into() });
+                continue;
+            };
+            let (entity, style) = (first.entity, first.style);
+            let (area, _) = crate::outline::area_of(sources, &cuts, crate::outline::DEFAULT_TOL);
+            let shapes = crate::outline::offset_shapes(&area, amount, round);
+            if !m.keep.unwrap_or(true) {
+                for it in scene.iter_mut().filter(|it| it.targeted_by(&targets)) {
+                    it.cutter = true;
+                }
+            }
+            let Some(geom) = crate::outline::shapes_to_geom(&shapes) else {
+                diags.push(Diagnostic { level: Level::Warning, place: place.clone(), message: "広げた形がなくなりました（内へ縮めすぎ）".into() });
+                continue;
+            };
+            // 色は元の図形の塗り（なければ線）。元の図形の下に描く
+            let paint = if style.fill != Paint::None { style.fill } else { style.stroke };
+            let item = SceneItem {
+                entity,
+                geom,
+                transform: Affine::IDENTITY,
+                style: ResolvedStyle { fill: paint, stroke: Paint::None, width: 0.0, ..style },
+                construction: false,
+                copy: true,
+                cuts: Vec::new(),
+                cutter: false,
+                sources: source_ids,
+            };
+            let at = scene.iter().position(|it| targets.contains(&it.entity)).unwrap_or(scene.len());
+            scene.insert(at, item);
             continue;
         }
         let transforms: Vec<Affine> = if m.kind == "mirror" {
@@ -1006,7 +1068,7 @@ pub fn evaluate(recipe: &Recipe) -> Evaluation {
         };
         let sources: Vec<SceneItem> = scene
             .iter()
-            .filter(|it| targets.contains(&it.entity))
+            .filter(|it| it.targeted_by(&targets))
             .cloned()
             .collect();
         for t in transforms {

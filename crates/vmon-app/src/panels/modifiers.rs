@@ -1,4 +1,4 @@
-//! モディファイア欄（ミラー・回転配列・引き算・交差）。
+//! モディファイア欄（ミラー・回転配列・引き算・交差・広げた形）。
 
 use super::*;
 
@@ -8,6 +8,7 @@ pub(super) fn modifier_label(kind: &str) -> &str {
         "rotate_array" => "回転配列",
         "subtract" => "引き算（切り抜き）",
         "intersect" => "交差（型の内側だけ残す）",
+        "offset" => "広げた形（オフセット）",
         other => other,
     }
 }
@@ -28,7 +29,7 @@ pub(super) fn parse_ids(s: &str) -> Vec<String> {
 pub(super) fn modifiers_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     section(ui, "モディファイア");
     if app.recipe.modifiers.is_empty() {
-        ui.label(RichText::new("ありません（ミラー・回転配列・引き算・交差を足せます）").color(COLOR_DIM));
+        ui.label(RichText::new("ありません（ミラー・回転配列・引き算・交差・広げた形を足せます）").color(COLOR_DIM));
     }
     let diag_for = |app: &VectorMonApp, mi: usize| -> Vec<String> {
         let place = format!("modifiers[{mi}]");
@@ -107,6 +108,22 @@ pub(super) fn modifiers_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                 });
                 numrow(app, ui, "位置", "at", m.at.clone(), "中心", |m, v| m.at = v);
             }
+            "offset" => {
+                numrow(app, ui, "広げる量", "amount", m.amount.clone(), "1（負なら内へ）", |m, v| m.amount = v);
+                ui.horizontal(|ui| {
+                    ui.label("角");
+                    let round = m.join.as_deref() != Some("miter");
+                    for (v, l) in [(true, "丸く"), (false, "とがらせる")] {
+                        if ui.selectable_label(round == v, l).clicked() && round != v {
+                            app.edit(None, |r| r.modifiers[mi].join = (!v).then(|| "miter".into()));
+                        }
+                    }
+                });
+                let mut keep = m.keep.unwrap_or(true);
+                if ui.checkbox(&mut keep, "元の図形も描く").on_hover_text("外すと広げた形だけを描きます（元の図形は残っていて、寸法で形を変えられます）").changed() {
+                    app.edit(None, |r| r.modifiers[mi].keep = (!keep).then_some(false));
+                }
+            }
             "rotate_array" => {
                 numrow(app, ui, "個数", "count", m.count.clone(), "1", |m, v| m.count = v);
                 numrow(app, ui, "中心 x", "cx", m.cx.clone(), "中心", |m, v| m.cx = v);
@@ -141,6 +158,7 @@ pub(super) fn modifiers_section(app: &mut VectorMonApp, ui: &mut egui::Ui) {
                     kind: kind.clone(),
                     entities: target,
                     count: (kind == "rotate_array").then_some(Num::Lit(6.0)),
+                    amount: (kind == "offset").then_some(Num::Lit(1.0)),
                     ..Default::default()
                 })
             });
