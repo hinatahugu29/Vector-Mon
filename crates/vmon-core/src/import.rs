@@ -820,7 +820,7 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
                 if let Some(v) = &vb {
                     tf = tf.then(&Tf::translate(-v[0], -v[1]));
                 }
-                recipe.canvas = Canvas { width: r2(w), height: r2(h), padding: Num::lit(0.0), background: None };
+                recipe.canvas = Canvas { width: r2(w), height: r2(h), padding: Num::lit(0.0), background: None, extra: Default::default() };
                 // SVG の既定（塗りは黒、線はなし、幅 1）を埋めたものをレシピの既定にする
                 let full = St {
                     fill: st.fill.clone().or(Some("#000000".into())),
@@ -837,6 +837,7 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
                     cap: full.cap.clone(),
                     join: full.join.clone(),
                     opacity: full.opacity.map(r2),
+                    extra: Default::default(),
                 };
                 root = Some(full.clone());
                 if !empty {
@@ -962,10 +963,10 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
                                     let (x, y) = num(tf.ap(b.p));
                                     let (ix, iy) = b.i.map(|q| num(tf.ap(q))).unzip();
                                     let (ox, oy) = b.o.map(|q| num(tf.ap(q))).unzip();
-                                    crate::recipe::Node { x, y, ix, iy, ox, oy }
+                                    crate::recipe::Node { x, y, ix, iy, ox, oy, extra: Default::default() }
                                 })
                                 .collect();
-                            ents.push(Entity { kind: "path".into(), paths: Some(vec![crate::recipe::SubPath { closed, nodes }]), ..Default::default() });
+                            ents.push(Entity { kind: "path".into(), paths: Some(vec![crate::recipe::SubPath { closed, nodes, extra: Default::default() }]), ..Default::default() });
                         }
                         Part::Arc(c0, r0, s0, e0) if tf_uniform_ortho(&tf) => {
                             // 回転・反転・一様な拡大: 端の点を写して角度を取り直す（反転なら向きが逆になるので入れ替える）
@@ -1057,6 +1058,7 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
             cap: st.cap.clone().filter(|f| Some(f) != rs.cap.as_ref()),
             join: st.join.clone().filter(|f| Some(f) != rs.join.as_ref()),
             opacity: st.opacity.filter(|o| Some(*o) != rs.opacity).map(r2),
+            extra: Default::default(),
         };
         let n = ents.len();
         for (i, mut e) in ents.into_iter().enumerate() {

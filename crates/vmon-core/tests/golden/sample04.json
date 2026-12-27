@@ -1,0 +1,161 @@
+{
+  "format": "vector-mon/recipe",
+  "version": 1,
+  "name": "フォルダに追加（引き算）",
+  "canvas": {
+    "width": 24,
+    "height": 24,
+    "padding": "$padding"
+  },
+  "parameters": {
+    "padding": {
+      "value": 2,
+      "min": 0,
+      "max": 5,
+      "step": 0.5
+    },
+    "stroke_width": {
+      "value": 2,
+      "min": 0.5,
+      "max": 3.5,
+      "step": 0.25
+    },
+    "radius": {
+      "value": 2,
+      "min": 0,
+      "max": 5,
+      "step": 0.5
+    },
+    "tab_w": {
+      "value": 7,
+      "min": 4,
+      "max": 12,
+      "step": 0.5
+    },
+    "tab_h": {
+      "value": 3,
+      "min": 1,
+      "max": 5,
+      "step": 0.5
+    },
+    "badge_r": {
+      "value": 4,
+      "min": 3,
+      "max": 7,
+      "step": 0.5
+    },
+    "gap": {
+      "value": 1.5,
+      "min": 0,
+      "max": 3,
+      "step": 0.25
+    },
+    "plus": {
+      "value": 2,
+      "min": 1,
+      "max": 3,
+      "step": 0.25
+    }
+  },
+  "style": {
+    "stroke": "currentColor",
+    "fill": "none",
+    "stroke_width": "$stroke_width",
+    "cap": "round",
+    "join": "round"
+  },
+  "entities": [
+    {
+      "id": "body",
+      "type": "rect",
+      "x": "$padding",
+      "y": "$padding + $tab_h + 1",
+      "w": "$width - 2 * $padding",
+      "h": "$height - 2 * $padding - $tab_h - 2",
+      "r": "$radius"
+    },
+    {
+      "id": "tab",
+      "type": "polyline",
+      "points": [
+        [
+          "@body.x + $radius",
+          "@body.y"
+        ],
+        [
+          "@body.x + $radius",
+          "@body.y - $tab_h"
+        ],
+        [
+          "@body.x + $radius + $tab_w - $tab_h",
+          "@body.y - $tab_h"
+        ],
+        [
+          "@body.x + $radius + $tab_w",
+          "@body.y"
+        ]
+      ]
+    },
+    {
+      "id": "badge",
+      "type": "circle",
+      "cx": "@body.right - $badge_r + 1",
+      "cy": "@body.bottom - $badge_r + 1",
+      "r": "$badge_r"
+    },
+    {
+      "id": "plus_h",
+      "type": "line",
+      "x1": "@badge.cx - $plus",
+      "y1": "@badge.cy",
+      "x2": "@badge.cx + $plus",
+      "y2": "@badge.cy"
+    },
+    {
+      "id": "plus_v",
+      "type": "line",
+      "x1": "@badge.cx",
+      "y1": "@badge.cy - $plus",
+      "x2": "@badge.cx",
+      "y2": "@badge.cy + $plus"
+    }
+  ],
+  "constraints": [
+    {
+      "type": "horizontal",
+      "a": "tab.p1",
+      "b": "tab.p2",
+      "note": "タブの上辺は水平"
+    },
+    {
+      "type": "horizontal",
+      "a": "plus_h",
+      "note": "プラスの横棒は水平"
+    },
+    {
+      "type": "vertical",
+      "a": "plus_v",
+      "note": "プラスの縦棒は垂直"
+    },
+    {
+      "type": "equal",
+      "a": "plus_h",
+      "b": "plus_v",
+      "note": "プラスは縦横同じ長さ"
+    }
+  ],
+  "modifiers": [
+    {
+      "type": "subtract",
+      "entities": [
+        "body",
+        "tab"
+      ],
+      "cutters": [
+        "badge"
+      ],
+      "gap": "$gap",
+      "keep": true
+    }
+  ]
+}

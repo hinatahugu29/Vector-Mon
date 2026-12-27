@@ -1,0 +1,89 @@
+{
+  "format": "vector-mon/recipe",
+  "version": 1,
+  "name": "虫眼鏡",
+  "canvas": {
+    "width": 24,
+    "height": 24,
+    "padding": "$padding"
+  },
+  "parameters": {
+    "padding": {
+      "value": 3,
+      "min": 1,
+      "max": 5,
+      "step": 0.5
+    },
+    "stroke_width": {
+      "value": 2,
+      "min": 0.5,
+      "max": 3.5,
+      "step": 0.25
+    },
+    "lens_r": {
+      "value": 6.5,
+      "min": 4,
+      "max": 8.5,
+      "step": 0.5
+    }
+  },
+  "style": {
+    "stroke": "currentColor",
+    "fill": "none",
+    "stroke_width": "$stroke_width",
+    "cap": "round",
+    "join": "round"
+  },
+  "entities": [
+    {
+      "id": "diagonal",
+      "type": "line",
+      "x1": 0,
+      "y1": 0,
+      "x2": "$width",
+      "y2": "$height",
+      "construction": true
+    },
+    {
+      "id": "lens",
+      "type": "circle",
+      "cx": "$padding + $lens_r",
+      "cy": "$padding + $lens_r",
+      "r": "$lens_r"
+    },
+    {
+      "id": "handle",
+      "type": "line",
+      "x1": "@lens.cx + @lens.r * cos(45)",
+      "y1": "@lens.cy + @lens.r * sin(45)",
+      "x2": "$width - $padding",
+      "y2": "$height - $padding"
+    }
+  ],
+  "constraints": [
+    {
+      "type": "point_on",
+      "a": "handle.p1",
+      "b": "lens",
+      "note": "柄はレンズの縁から出る"
+    },
+    {
+      "type": "angle",
+      "a": "handle",
+      "value": 45,
+      "note": "柄は 45°"
+    },
+    {
+      "type": "point_on",
+      "a": "lens.center",
+      "b": "diagonal",
+      "note": "レンズの中心は対角線上"
+    },
+    {
+      "type": "point_on",
+      "a": "handle.p2",
+      "b": "diagonal",
+      "note": "柄の先も対角線上"
+    }
+  ]
+}

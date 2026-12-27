@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <title>歯車</title>
+  <circle cx="12" cy="12" r="6"/>
+  <circle cx="12" cy="12" r="2.5"/>
+  <rect x="10" y="2" width="4" height="4" rx="0.75" fill="currentColor" stroke="none"/>
+  <rect x="10" y="2" width="4" height="4" rx="0.75" fill="currentColor" stroke="none" transform="matrix(0.7071 0.7071 -0.7071 0.7071 12 -4.9706)"/>
+  <rect x="10" y="2" width="4" height="4" rx="0.75" fill="currentColor" stroke="none" transform="matrix(0 1 -1 0 24 0)"/>
+  <rect x="10" y="2" width="4" height="4" rx="0.75" fill="currentColor" stroke="none" transform="matrix(-0.7071 0.7071 -0.7071 -0.7071 28.9706 12)"/>
+  <rect x="10" y="2" width="4" height="4" rx="0.75" fill="currentColor" stroke="none" transform="matrix(-1 0 0 -1 24 24)"/>
+  <rect x="10" y="2" width="4" height="4" rx="0.75" fill="currentColor" stroke="none" transform="matrix(-0.7071 -0.7071 0.7071 -0.7071 12 28.9706)"/>
+  <rect x="10" y="2" width="4" height="4" rx="0.75" fill="currentColor" stroke="none" transform="matrix(0 -1 1 0 0 24)"/>
+  <rect x="10" y="2" width="4" height="4" rx="0.75" fill="currentColor" stroke="none" transform="matrix(0.7071 -0.7071 0.7071 0.7071 -4.9706 12)"/>
+</svg>

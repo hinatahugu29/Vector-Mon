@@ -1,0 +1,24 @@
+{
+  "format": "vector-mon/recipe",
+  "version": 1,
+  "name": "features",
+  "canvas": { "width": 24, "height": 24, "padding": 2 },
+  "parameters": { "r": { "value": 4, "min": 1, "max": 8 }, "t": { "value": 0.6, "min": 0, "max": 1 } },
+  "style": { "stroke": "currentColor", "stroke_width": 1.5, "fill": "none" },
+  "entities": [
+    { "id": "ring", "type": "circle", "cx": 12, "cy": 12, "r": "$r", "trim_end": "$t" },
+    { "id": "box", "type": "rect", "x": 3, "y": 3, "w": 6, "h": 6, "r": 1, "trim_start": 0.25 },
+    { "id": "oval", "type": "ellipse", "cx": 17, "cy": 6, "rx": 3, "ry": 2, "start": 0, "end": 270 },
+    { "id": "half", "type": "arc", "cx": 6, "cy": 18, "r": 3, "start": 180, "end": 360, "close": "chord" },
+    { "id": "zig", "type": "polyline", "points": [[14, 16], [17, 20], [20, 16], [22, 20]], "rounds": [0, 1, 0.5, 0] },
+    { "id": "star", "type": "polygon", "cx": 12, "cy": 5, "r": 2, "sides": 5, "inner": 1, "round": 0.2 },
+    { "id": "leaf", "type": "path", "paths": [ { "closed": true, "nodes": [
+        { "x": 9, "y": 21, "ix": 12, "iy": 21, "ox": 9, "oy": 18 },
+        { "x": 12, "y": 18, "ix": 12, "iy": 21, "ox": 9, "oy": 18 } ] } ], "trim_end": 0.75 },
+    { "id": "hole", "type": "circle", "cx": 12, "cy": 12, "r": 1.5 }
+  ],
+  "modifiers": [
+    { "type": "subtract", "entities": ["ring"], "cutters": ["hole"], "gap": 0.5 },
+    { "type": "mirror", "entities": ["zig"], "axis": "horizontal", "at": 18 }
+  ]
+}

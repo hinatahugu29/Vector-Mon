@@ -91,6 +91,9 @@ pub struct Canvas {
     /// 背景色（なければ透明）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    /// 知らない項目（そのまま残す）。
+    #[serde(flatten, default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra: Extra,
 }
 
 impl Canvas {
@@ -109,6 +112,7 @@ impl Default for Canvas {
             height: Self::default_size(),
             padding: Self::default_padding(),
             background: None,
+            extra: Extra::new(),
         }
     }
 }
@@ -285,6 +289,9 @@ pub struct Style {
     /// 不透明度 0〜1（線と塗りの両方に掛かる。式可）。2 色調のアイコンの薄い側などに使う。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity: Option<Num>,
+    /// 知らない項目（そのまま残す）。
+    #[serde(flatten, default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra: Extra,
 }
 
 impl Style {
@@ -302,6 +309,9 @@ pub struct SubPath {
     #[serde(default, skip_serializing_if = "is_default")]
     pub closed: bool,
     pub nodes: Vec<Node>,
+    /// 知らない項目（そのまま残す）。
+    #[serde(flatten, default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra: Extra,
 }
 
 /// パスの節点。`ix, iy` は入ってくる側、`ox, oy` は出ていく側の制御点（ベジェ曲線の取っ手、絶対座標）。
@@ -318,11 +328,14 @@ pub struct Node {
     pub ox: Option<Num>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oy: Option<Num>,
+    /// 知らない項目（そのまま残す）。
+    #[serde(flatten, default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra: Extra,
 }
 
 impl Node {
     pub fn new(x: f64, y: f64) -> Node {
-        Node { x: Num::Lit(x), y: Num::Lit(y), ix: None, iy: None, ox: None, oy: None }
+        Node { x: Num::Lit(x), y: Num::Lit(y), ix: None, iy: None, ox: None, oy: None, extra: Extra::new() }
     }
     /// 節点の項目（`x` `y` `ix` `iy` `ox` `oy`）。
     pub fn get(&self, k: &str) -> Option<&Num> {
@@ -774,7 +787,7 @@ impl Entity {
                 (a.ix, a.iy, a.ox, a.oy) = (Some(Num::Lit(14.0)), Some(Num::Lit(18.0)), Some(Num::Lit(6.0)), Some(Num::Lit(10.0)));
                 let mut b = Node::new(18.0, 6.0);
                 (b.ix, b.iy, b.ox, b.oy) = (Some(Num::Lit(10.0)), Some(Num::Lit(6.0)), Some(Num::Lit(18.0)), Some(Num::Lit(14.0)));
-                e.paths = Some(vec![SubPath { closed: true, nodes: vec![a, b] }]);
+                e.paths = Some(vec![SubPath { closed: true, nodes: vec![a, b], extra: Extra::new() }]);
             }
             _ => {}
         }
@@ -927,6 +940,7 @@ impl Default for Recipe {
                 cap: Some("round".into()),
                 join: Some("round".into()),
                 opacity: None,
+                extra: Extra::new(),
             },
             colors: Default::default(),
             entities: Vec::new(),
@@ -948,8 +962,17 @@ impl Recipe {
     /// このアプリの知らない項目の一覧（`項目` や `図形の id.項目`）。保存ではそのまま書き戻す。
     pub fn unknown_fields(&self) -> Vec<String> {
         let mut v: Vec<String> = self.extra.keys().cloned().collect();
+        v.extend(self.canvas.extra.keys().map(|k| format!("canvas.{k}")));
+        v.extend(self.style.extra.keys().map(|k| format!("style.{k}")));
         for e in &self.entities {
             v.extend(e.extra.keys().map(|k| format!("{}.{k}", e.id)));
+            v.extend(e.style.extra.keys().map(|k| format!("{}.style.{k}", e.id)));
+            for (s, sp) in e.paths.iter().flatten().enumerate() {
+                v.extend(sp.extra.keys().map(|k| format!("{}.paths.{s}.{k}", e.id)));
+                for (n, node) in sp.nodes.iter().enumerate() {
+                    v.extend(node.extra.keys().map(|k| format!("{}.paths.{s}.{n}.{k}", e.id)));
+                }
+            }
         }
         for (i, c) in self.constraints.iter().enumerate() {
             v.extend(c.extra.keys().map(|k| format!("拘束 {}.{k}", i + 1)));

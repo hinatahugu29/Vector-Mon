@@ -1,0 +1,115 @@
+{
+  "format": "vector-mon/recipe",
+  "version": 1,
+  "name": "歯車",
+  "canvas": {
+    "width": 24,
+    "height": 24,
+    "padding": "$padding"
+  },
+  "parameters": {
+    "padding": {
+      "value": 2,
+      "min": 0,
+      "max": 4,
+      "step": 0.5
+    },
+    "stroke_width": {
+      "value": 2,
+      "min": 1,
+      "max": 3,
+      "step": 0.25
+    },
+    "teeth": {
+      "value": 8,
+      "min": 5,
+      "max": 12,
+      "step": 1
+    },
+    "ring_r": {
+      "value": 6,
+      "min": 4,
+      "max": 8,
+      "step": 0.5
+    },
+    "tooth_w": {
+      "value": 4,
+      "min": 1.5,
+      "max": 5,
+      "step": 0.25
+    },
+    "hole_r": {
+      "value": 2.5,
+      "min": 1,
+      "max": 4,
+      "step": 0.25
+    }
+  },
+  "style": {
+    "stroke": "currentColor",
+    "fill": "none",
+    "stroke_width": "$stroke_width",
+    "cap": "round",
+    "join": "round"
+  },
+  "entities": [
+    {
+      "id": "ring",
+      "type": "circle",
+      "cx": "$cx",
+      "cy": "$cy",
+      "r": "$ring_r"
+    },
+    {
+      "id": "hole",
+      "type": "circle",
+      "cx": "$cx",
+      "cy": "$cy",
+      "r": "$hole_r"
+    },
+    {
+      "id": "tooth",
+      "type": "rect",
+      "x": "$cx - $tooth_w / 2",
+      "y": "$padding",
+      "w": "$tooth_w",
+      "h": "$cy - $padding - $ring_r",
+      "r": 0.75,
+      "style": {
+        "stroke": "none",
+        "fill": "currentColor"
+      }
+    }
+  ],
+  "constraints": [
+    {
+      "type": "concentric",
+      "a": "ring",
+      "b": "hole",
+      "note": "穴は歯車と同心"
+    },
+    {
+      "type": "symmetric",
+      "a": "tooth.tl",
+      "b": "tooth.tr",
+      "axis": "vertical",
+      "note": "歯は中心線に対して左右対称"
+    },
+    {
+      "type": "distance",
+      "a": "tooth.bl",
+      "b": "ring.center",
+      "value": "sqrt(($tooth_w/2) * ($tooth_w/2) + $ring_r * $ring_r)",
+      "note": "歯の根元は輪の線上"
+    }
+  ],
+  "modifiers": [
+    {
+      "type": "rotate_array",
+      "entities": [
+        "tooth"
+      ],
+      "count": "$teeth"
+    }
+  ]
+}

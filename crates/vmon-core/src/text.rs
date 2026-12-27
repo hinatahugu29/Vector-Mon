@@ -128,6 +128,7 @@ pub fn text_to_path(font: &[u8], text: &str, x: f64, y: f64, size: f64, id: Stri
     let paths = subs
         .into_iter()
         .map(|(nodes, closed)| SubPath {
+            extra: Default::default(),
             closed,
             nodes: nodes
                 .into_iter()
@@ -138,6 +139,7 @@ pub fn text_to_path(font: &[u8], text: &str, x: f64, y: f64, size: f64, id: Stri
                     iy: i.map(|h| lit(h.y)),
                     ox: o.map(|h| lit(h.x)),
                     oy: o.map(|h| lit(h.y)),
+                    extra: Default::default(),
                 })
                 .collect(),
         })

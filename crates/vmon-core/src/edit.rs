@@ -517,13 +517,14 @@ fn lit_node(q: P, hi: Option<P>, ho: Option<P>) -> crate::recipe::Node {
         iy: hi.map(|h| Num::lit(h.y)),
         ox: ho.map(|h| Num::lit(h.x)),
         oy: ho.map(|h| Num::lit(h.y)),
+        extra: Default::default(),
     }
 }
 
 /// 節点を並べたパス（ペンツール用）。
 pub fn pen_path_entity(id: String, nodes: &[(P, Option<P>, Option<P>)], closed: bool) -> crate::recipe::Entity {
     let mut e = crate::recipe::Entity::new_default("path", id);
-    e.paths = Some(vec![crate::recipe::SubPath { closed, nodes: nodes.iter().map(|(q, i, o)| lit_node(*q, *i, *o)).collect() }]);
+    e.paths = Some(vec![crate::recipe::SubPath { closed, nodes: nodes.iter().map(|(q, i, o)| lit_node(*q, *i, *o)).collect(), extra: Default::default() }]);
     e
 }
 

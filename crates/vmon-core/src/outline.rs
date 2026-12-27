@@ -239,8 +239,8 @@ pub fn outline_to_path(o: &Outline, id: String) -> Option<Entity> {
     for c in o.shapes.iter().flatten() {
         let pts = simplify_closed(c, 1e-3);
         if pts.len() >= 3 {
-            let nodes = pts.iter().map(|q| Node { x: Num::lit(q[0]), y: Num::lit(q[1]), ix: None, iy: None, ox: None, oy: None }).collect();
-            paths.push(SubPath { closed: true, nodes });
+            let nodes = pts.iter().map(|q| Node { x: Num::lit(q[0]), y: Num::lit(q[1]), ix: None, iy: None, ox: None, oy: None, extra: Default::default() }).collect();
+            paths.push(SubPath { closed: true, nodes, extra: Default::default() });
         }
     }
     if paths.is_empty() {
