@@ -1366,11 +1366,10 @@ impl VectorMonApp {
                 ui.label(egui::RichText::new(name.unwrap_or_else(|| "（まだ選んでいません）".into())).strong());
                 if ui.button("選ぶ...").clicked() {
                     let mut d = rfd::FileDialog::new().add_filter("フォント", &["ttf", "otf", "ttc", "otc"]);
-                    d = match self.settings.text_font.as_ref().and_then(|p| p.parent()) {
-                        Some(dir) => d.set_directory(dir),
-                        None if cfg!(windows) => d.set_directory("C:\\Windows\\Fonts"),
-                        None => d,
-                    };
+                    // （C:\Windows\Fonts は選択画面で中が見えないことがあるので、初めは決めない）
+                    if let Some(dir) = self.settings.text_font.as_ref().and_then(|p| p.parent()) {
+                        d = d.set_directory(dir);
+                    }
                     if let Some(p) = d.pick_file() {
                         self.settings.text_font = Some(p);
                     }
