@@ -1,0 +1,388 @@
+//! ファイル（開く・保存・読み込み・書き出し・コピーと貼り付け・自動保存）。
+
+use super::*;
+
+impl VectorMonApp {
+    /// 履歴を区切ってレシピを開く（ファイル・セットのアイコンを開いたとき）。
+    pub fn load_recipe_fresh(&mut self, r: Recipe, path: Option<PathBuf>) {
+        self.recipe = r;
+        self.history = History::default();
+        self.edit_key = None;
+        self.selected = None;
+        self.selected2 = None;
+        self.canvas.drag = None;
+        self.path = path;
+        self.dirty = false;
+        self.canvas.reset_view();
+        self.reevaluate();
+    }
+
+    pub fn load_sample(&mut self, i: usize) {
+        if !self.can_leave_set() {
+            return;
+        }
+        self.set = None;
+        match Recipe::from_json_str(SAMPLES[i].1) {
+            Ok(r) => {
+                self.replace_recipe(r);
+                self.path = None;
+                self.dirty = false;
+                self.canvas.reset_view();
+                self.set_status(true, format!("サンプル「{}」を開きました", SAMPLES[i].0));
+            }
+            Err(e) => self.set_status(false, e),
+        }
+    }
+
+    /// SVG を読んで、保存していない新しいレシピにする（読めなかったものは「SVG の読み込み」の窓に出す）。
+    pub fn import_svg(&mut self, p: PathBuf) {
+        if !self.can_leave_set() {
+            return;
+        }
+        let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| vmon_core::import::from_svg(&t, &name)) {
+            Ok(im) => {
+                self.set = None;
+                let n = im.recipe.entities.len();
+                self.replace_recipe(im.recipe);
+                self.path = None;
+                self.dirty = true;
+                self.canvas.reset_view();
+                let errs = self.ev.error_count();
+                self.set_status(
+                    errs == 0,
+                    format!("{} から図形 {n} 個を読み込みました（未保存。注意 {} 件）", p.display(), im.notes.len()),
+                );
+                self.import_notes = im.notes;
+            }
+            Err(e) => self.set_status(false, format!("{} を読み込めません: {e}", p.display())),
+        }
+    }
+
+    pub fn import_svg_dialog(&mut self) {
+        if let Some(p) = rfd::FileDialog::new().add_filter("SVG", &["svg"]).pick_file() {
+            self.import_svg(p);
+        }
+    }
+
+    pub fn open_dialog(&mut self) {
+        if let Some(p) = rfd::FileDialog::new()
+            .add_filter("レシピ JSON", &["json"])
+            .add_filter("SVG（下書きとして読み込む）", &["svg"])
+            .pick_file()
+        {
+            self.open_path(p);
+        }
+    }
+
+    pub fn open_path(&mut self, p: PathBuf) {
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+            self.import_svg(p);
+            return;
+        }
+        if std::fs::read_to_string(&p).is_ok_and(|t| t.contains("\"vector-mon/set\"")) {
+            self.open_set(p);
+            return;
+        }
+        if !self.can_leave_set() {
+            return;
+        }
+        self.set = None;
+        match std::fs::read_to_string(&p)
+            .map_err(|e| e.to_string())
+            .and_then(|t| Recipe::from_ai_text(&t))
+        {
+            Ok(r) => {
+                let unknown = r.unknown_fields();
+                self.replace_recipe(r);
+                self.dirty = false;
+                if unknown.is_empty() {
+                    self.set_status(true, format!("{} を開きました", p.display()));
+                } else {
+                    self.set_status(true, format!("{} を開きました。このアプリの知らない項目（{}）は、保存してもそのまま残します", p.display(), unknown.join("、")));
+                }
+                self.settings.last_path = Some(p.clone());
+                self.path = Some(p);
+                self.canvas.reset_view();
+            }
+            Err(e) => self.set_status(false, format!("{} を開けません: {e}", p.display())),
+        }
+    }
+
+    pub fn save(&mut self, save_as: bool) {
+        if self.set.is_some() {
+            if !save_as {
+                self.save_set();
+                return;
+            }
+            // セットの中で「名前を付けて保存」: セットの値を当てた単体のレシピとして書き出す（セットはそのまま）
+            if let Some(p) = rfd::FileDialog::new().add_filter("レシピ JSON", &["json"]).set_file_name(format!("{}.json", file_stem(&self.recipe))).save_file() {
+                match write_atomic(&p, self.recipe.to_json_pretty().as_bytes()) {
+                    Ok(()) => self.set_status(true, format!("単体のレシピとして保存しました: {}", p.display())),
+                    Err(e) => self.set_status(false, format!("保存できません: {e}")),
+                }
+            }
+            return;
+        }
+        let path = match (&self.path, save_as) {
+            (Some(p), false) => Some(p.clone()),
+            _ => rfd::FileDialog::new()
+                .add_filter("レシピ JSON", &["json"])
+                .set_file_name(format!("{}.json", file_stem(&self.recipe)))
+                .save_file(),
+        };
+        let Some(path) = path else { return };
+        match write_atomic(&path, self.recipe.to_json_pretty().as_bytes()) {
+            Ok(()) => {
+                self.dirty = false;
+                self.set_status(true, format!("{} に保存しました", path.display()));
+                self.settings.last_path = Some(path.clone());
+                self.path = Some(path);
+            }
+            Err(e) => self.set_status(false, format!("保存できません: {e}")),
+        }
+    }
+
+    pub fn export_svg(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("SVG", &["svg"])
+            .set_file_name(format!("{}.svg", file_stem(&self.recipe)))
+            .save_file()
+        {
+            let svg = to_svg(&self.ev, &self.recipe.name);
+            match write_atomic(&path, svg.as_bytes()) {
+                Ok(()) => self.set_status(true, format!("SVG を書き出しました: {}", path.display())),
+                Err(e) => self.set_status(false, format!("SVG を書き出せません: {e}")),
+            }
+        }
+    }
+
+    /// 合成後の輪郭（線を輪郭にし、切り抜きと合わせて 1 つにした形）。編集のたびに作り直す。
+    pub fn outline(&mut self) -> &vmon_core::outline::Outline {
+        if self.outline_cache.as_ref().map(|(r, _)| *r) != Some(self.rev) {
+            let o = vmon_core::outline::outline(&self.ev, vmon_core::outline::DEFAULT_TOL);
+            self.outline_cache = Some((self.rev, o));
+        }
+        &self.outline_cache.as_ref().unwrap().1
+    }
+
+    pub fn export_outline_svg(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("SVG", &["svg"])
+            .set_file_name(format!("{}-outline.svg", file_stem(&self.recipe)))
+            .save_file()
+        {
+            let svg = vmon_core::outline::to_outline_svg(&self.ev, &self.recipe.name, vmon_core::outline::DEFAULT_TOL);
+            match write_atomic(&path, svg.as_bytes()) {
+                Ok(()) => self.set_status(true, format!("輪郭 SVG（1 本のパス）を書き出しました: {}", path.display())),
+                Err(e) => self.set_status(false, format!("輪郭 SVG を書き出せません: {e}")),
+            }
+        }
+    }
+
+    /// 合成した形（線の輪郭・切り抜き込み）をパスの図形にして足し、元の図形は隠す。選択があればその図形だけ。
+    pub fn merge_to_path(&mut self) {
+        let sel = self.selection();
+        let only = (!sel.is_empty()).then_some(sel);
+        let o = vmon_core::outline::outline_of(&self.ev, only.as_deref(), vmon_core::outline::DEFAULT_TOL);
+        let id = self.recipe.fresh_id("merged");
+        let Some(e) = vmon_core::outline::outline_to_path(&o, id.clone()) else {
+            self.set_status(false, "合成する形がありません（描かれている図形がないか、線も塗りもありません）");
+            return;
+        };
+        let targets: Vec<usize> = match only {
+            Some(s) => s,
+            None => self.recipe.entities.iter().enumerate().filter(|(_, e)| !e.construction && !e.hidden).map(|(i, _)| i).collect(),
+        };
+        let (subs, nodes) = (e.paths.as_ref().map_or(0, Vec::len), e.paths.iter().flatten().map(|s| s.nodes.len()).sum::<usize>());
+        self.edit(None, |r| {
+            for &i in &targets {
+                r.entities[i].hidden = true;
+            }
+            r.entities.push(e);
+        });
+        self.set_selection(&[self.recipe.entities.len() - 1], None);
+        let mut msg = format!(
+            "合成した形をパス「{id}」にしました（部分 {subs}・節点 {nodes}。元の {} 個の図形は非表示にしました。曲線は折れ線になり、寸法の式はなくなります。Ctrl+Z で戻せます）",
+            targets.len()
+        );
+        for n in &o.notes {
+            msg.push_str(&format!(" / {n}"));
+        }
+        self.set_status(true, msg);
+    }
+
+    /// 合成した形を `d` だけ外へ（負なら内へ）広げた形を、パスの図形として足す（元の図形は残す）。選択があればその図形だけ。
+    pub fn add_offset_path(&mut self, d: f64, round: bool) {
+        let sel = self.selection();
+        let only = (!sel.is_empty()).then_some(sel);
+        let o = vmon_core::outline::outline_of(&self.ev, only.as_deref(), vmon_core::outline::DEFAULT_TOL);
+        if o.shapes.is_empty() {
+            self.set_status(false, "広げる形がありません（描かれている図形がないか、線も塗りもありません）");
+            return;
+        }
+        let id = self.recipe.fresh_id(if d >= 0.0 { "grown" } else { "shrunk" });
+        let Some(e) = vmon_core::outline::outline_to_path(&vmon_core::outline::offset_outline(&o, d, round), id.clone()) else {
+            self.set_status(false, format!("内へ {} 縮めると形がなくなります", vmon_core::recipe::fmt_num(-d)));
+            return;
+        };
+        self.edit(None, |r| r.entities.push(e));
+        self.set_selection(&[self.recipe.entities.len() - 1], None);
+        self.set_status(
+            true,
+            format!("{}形をパス「{id}」として足しました（元の図形はそのまま。曲線は折れ線になります）", if d >= 0.0 { format!("外へ {} 広げた", vmon_core::recipe::fmt_num(d)) } else { format!("内へ {} 縮めた", vmon_core::recipe::fmt_num(-d)) }),
+        );
+    }
+
+    pub fn copy_outline_svg(&mut self, ctx: &egui::Context) {
+        ctx.copy_text(vmon_core::outline::to_outline_svg(&self.ev, &self.recipe.name, vmon_core::outline::DEFAULT_TOL));
+        self.set_status(true, "輪郭 SVG（1 本のパス）をクリップボードへコピーしました");
+    }
+
+    pub fn export_png(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("PNG", &["png"])
+            .set_file_name(format!("{}.png", file_stem(&self.recipe)))
+            .save_file()
+        {
+            let fg = if self.settings.dark_canvas { FG_ON_DARK } else { FG_ON_LIGHT };
+            let opts = RenderOptions::from_eval(&self.ev, fg);
+            match png_bytes(&self.ev, self.settings.png_size, &opts)
+                .and_then(|b| write_atomic(&path, &b).map_err(|e| e.to_string()))
+            {
+                Ok(()) => self.set_status(
+                    true,
+                    format!("PNG（{} px）を書き出しました: {}", self.settings.png_size, path.display()),
+                ),
+                Err(e) => self.set_status(false, format!("PNG を書き出せません: {e}")),
+            }
+        }
+    }
+
+    pub fn copy_svg(&mut self, ctx: &egui::Context) {
+        ctx.copy_text(to_svg(&self.ev, &self.recipe.name));
+        self.set_status(true, "SVG をクリップボードへコピーしました");
+    }
+
+    pub fn copy_json(&mut self, ctx: &egui::Context) {
+        ctx.copy_text(self.recipe.to_json_pretty());
+        self.set_status(true, "レシピ JSON をクリップボードへコピーしました");
+    }
+
+    pub fn copy_guide(&mut self, ctx: &egui::Context) {
+        ctx.copy_text(GUIDE.to_string());
+        self.set_status(true, "チャット AI 向けの説明書をコピーしました。チャットに貼り付けて使います");
+    }
+
+    pub fn paste_recipe(&mut self) {
+        let text = arboard::Clipboard::new().and_then(|mut c| c.get_text());
+        match text {
+            Ok(t) => {
+                self.review_text(&t);
+            }
+            Err(e) => self.set_status(false, format!("クリップボードを読めません: {e}")),
+        }
+    }
+
+    /// テキスト（AI の返答など）からレシピを読み、今のレシピとの違いを「取り込み」の窓で見せる。
+    /// 今のレシピに図形がなければ、そのまま置き換える。
+    pub fn review_text(&mut self, text: &str) -> bool {
+        match Recipe::from_ai_text(text) {
+            Ok(r) => {
+                if self.recipe.entities.is_empty() {
+                    return self.apply_text(text);
+                }
+                let changes = vmon_core::merge::diff(&self.recipe, &r);
+                if changes.is_empty() {
+                    self.set_status(true, "今のレシピと違いはありません");
+                } else {
+                    let n = changes.len();
+                    self.review = Some(Review { accept: vec![true; n], changes, new: r });
+                    self.set_status(true, format!("違いが {n} か所あります。取り込む変更を選んでください"));
+                }
+                true
+            }
+            Err(e) => {
+                self.set_status(false, e);
+                false
+            }
+        }
+    }
+
+    /// テキスト（AI の返答など）からレシピを読み込んで置き換える。
+    pub fn apply_text(&mut self, text: &str) -> bool {
+        match Recipe::from_ai_text(text) {
+            Ok(r) => {
+                self.replace_recipe(r);
+                let errs = self.ev.error_count();
+                if errs > 0 {
+                    self.set_status(false, format!("レシピを読み込みました（エラー {errs} 件。左下の診断を確認してください）"));
+                } else {
+                    self.set_status(true, "レシピを読み込みました");
+                }
+                self.canvas.reset_view();
+                true
+            }
+            Err(e) => {
+                self.set_status(false, e);
+                false
+            }
+        }
+    }
+
+    pub(crate) fn flush_autosave(&mut self, force: bool) {
+        if let Some(t) = self.autosave_due
+            && (force || Instant::now() >= t)
+        {
+            storage::save_session(&self.session());
+            self.autosave_due = None;
+            self.autosaved_dirty = self.dirty;
+        }
+    }
+
+    /// 今の状態を自動保存の形にする。
+    pub fn session(&self) -> storage::Session {
+        storage::Session {
+            path: self.path.clone(),
+            dirty: self.dirty,
+            recipe: self.recipe.clone(),
+            set: self.set.as_ref().map(|st| storage::SetSession {
+                path: st.path.clone(),
+                set: st.set_dirty.then(|| st.set.clone()),
+                icons: st
+                    .icons
+                    .iter()
+                    .zip(&st.icon_dirty)
+                    .filter(|(_, d)| **d)
+                    .filter_map(|(i, _)| i.recipe.clone().ok().map(|r| (i.path.clone(), r)))
+                    .collect(),
+                current: st.current,
+            }),
+        }
+    }
+
+    /// 未保存の変更があるか（開いているレシピか、セットのどこか）。
+    pub fn has_unsaved(&self) -> bool {
+        self.dirty || self.set.as_ref().is_some_and(crate::setview::SetState::any_dirty)
+    }
+
+    /// 前回の自動保存から戻す。未保存の変更がなければファイルから開き直す。
+    pub(crate) fn restore_session(&mut self, s: storage::Session) {
+        let unsaved = s.has_unsaved();
+        if let Some(ss) = s.set {
+            self.restore_set_session(ss);
+            if self.set.is_some() {
+                return;
+            }
+        } else if !unsaved && let Some(p) = &s.path && p.exists() {
+            self.open_path(p.clone());
+            return;
+        }
+        // 単体のレシピ（またはセットが開けなかったとき）: 自動保存の中身をそのファイルのものとして戻す
+        self.path = s.path;
+        self.dirty = s.dirty;
+        if s.dirty {
+            self.set_status(true, "前回の保存していない変更を戻しました（保存するまでファイルは前のままです）");
+        }
+    }
+}

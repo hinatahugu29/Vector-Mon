@@ -1,0 +1,365 @@
+//! 別に開くウィンドウ（閉じる確認・レシピ JSON・文字をパスにする・AI・取り込みの確認・SVG の読み込み）。
+
+use super::*;
+
+impl VectorMonApp {
+    /// 閉じる前の確認の窓。
+    pub(crate) fn close_window(&mut self, ctx: &egui::Context) {
+        if !self.close_dialog {
+            return;
+        }
+        let mut close = false;
+        let mut cancel = false;
+        egui::Window::new("保存していない変更があります")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                let what = match &self.set {
+                    Some(st) => {
+                        let n = st.icon_dirty.iter().filter(|d| **d).count();
+                        let mut parts = Vec::new();
+                        if n > 0 {
+                            parts.push(format!("アイコン {n} 個"));
+                        }
+                        if st.set_dirty {
+                            parts.push("セットの共通の値".to_string());
+                        }
+                        format!("セットの{}に、保存していない変更があります。", parts.join("と"))
+                    }
+                    None => "開いているレシピに、保存していない変更があります。".into(),
+                };
+                ui.label(what);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("保存して閉じる").clicked() {
+                        self.save(false);
+                        close = !self.has_unsaved();
+                        if !close {
+                            cancel = true;
+                        }
+                    }
+                    if ui.button("保存せずに閉じる").on_hover_text("変更は捨てます（次に開くときはファイルの内容になります）").clicked() {
+                        close = true;
+                        // 捨てた変更を次の起動で戻さないよう、「ファイルを開き直す」だけの自動保存にする
+                        let mut s = self.session();
+                        s.dirty = false;
+                        if let Some(ss) = &mut s.set {
+                            ss.set = None;
+                            ss.icons.clear();
+                        }
+                        storage::save_session(&s);
+                        self.autosave_due = None;
+                    }
+                    if ui.button("やめる").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if close {
+            self.close_dialog = false;
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if cancel {
+            self.close_dialog = false;
+        }
+    }
+
+    pub fn open_json_window(&mut self) {
+        self.json.open = true;
+        self.json.text = self.recipe.to_json_pretty();
+        self.json.message = None;
+    }
+
+    pub(crate) fn json_window(&mut self, ctx: &egui::Context) {
+        if !self.json.open {
+            return;
+        }
+        let mut open = true;
+        let mut apply = false;
+        let mut reload = false;
+        let mut paste = false;
+        egui::Window::new("レシピ JSON")
+            .open(&mut open)
+            .default_size([520.0, 560.0])
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.label("レシピが正本です。ここで直して「適用」すると図形が作り直されます（元に戻すで取り消せます）。");
+                ui.label("チャット AI の返答をそのまま貼り付けても読み込めます（説明文やコードブロックが混ざっていても可）。");
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new("適用").strong()).clicked() {
+                        apply = true;
+                    }
+                    if ui.button("今のレシピを表示").clicked() {
+                        reload = true;
+                    }
+                    if ui.button("クリップボードから貼り付け（違いを見て取り込む）").clicked() {
+                        paste = true;
+                    }
+                    if ui.button("コピー").clicked() {
+                        ctx.copy_text(self.json.text.clone());
+                    }
+                });
+                if let Some((ok, m)) = &self.json.message {
+                    ui.colored_label(if *ok { COLOR_OK } else { COLOR_BAD }, m);
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.json.text)
+                            .code_editor()
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(30),
+                    );
+                });
+            });
+        self.json.open = open;
+        if reload {
+            self.json.text = self.recipe.to_json_pretty();
+            self.json.message = None;
+        }
+        if paste {
+            match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                Ok(t) => {
+                    if self.review_text(&t) && self.review.is_some() {
+                        self.json.message = Some((true, "違いを「AI の返答を取り込む」の窓に出しました".into()));
+                    } else if self.review.is_none() {
+                        self.json.text = self.recipe.to_json_pretty();
+                    }
+                }
+                Err(e) => self.json.message = Some((false, format!("クリップボードを読めません: {e}"))),
+            }
+        }
+        if apply {
+            let text = self.json.text.clone();
+            if self.apply_text(&text) {
+                self.json.text = self.recipe.to_json_pretty();
+                let errs = self.ev.error_count();
+                self.json.message = Some((
+                    errs == 0,
+                    if errs == 0 { "適用しました".into() } else { format!("適用しました（エラー {errs} 件）") },
+                ));
+            } else if let Some((_, m, _)) = &self.status {
+                self.json.message = Some((false, m.clone()));
+            }
+        }
+    }
+
+    /// 「文字をパスにする」のウィンドウ: 文字・フォント・大きさ・位置を決めて、パスとして足す。
+    pub(crate) fn text_path_window(&mut self, ctx: &egui::Context) {
+        let Some(mut w) = self.text_window.take() else { return };
+        let mut open = true;
+        let mut add = false;
+        egui::Window::new("文字をパスにする").open(&mut open).default_width(420.0).show(ctx, |ui| {
+            ui.label("文字（改行で次の行）");
+            ui.add(egui::TextEdit::multiline(&mut w.text).desired_rows(2).desired_width(f32::INFINITY));
+            ui.horizontal(|ui| {
+                ui.label("フォント");
+                let name = self.settings.text_font.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+                ui.label(egui::RichText::new(name.unwrap_or_else(|| "（まだ選んでいません）".into())).strong());
+                if ui.button("選ぶ...").clicked() {
+                    let mut d = rfd::FileDialog::new().add_filter("フォント", &["ttf", "otf", "ttc", "otc"]);
+                    // （C:\Windows\Fonts は選択画面で中が見えないことがあるので、初めは決めない）
+                    if let Some(dir) = self.settings.text_font.as_ref().and_then(|p| p.parent()) {
+                        d = d.set_directory(dir);
+                    }
+                    if let Some(p) = d.pick_file() {
+                        self.settings.text_font = Some(p);
+                    }
+                }
+            });
+            egui::Grid::new("text_path_grid").num_columns(2).show(ui, |ui| {
+                ui.label("大きさ（1 em）");
+                ui.add(egui::DragValue::new(&mut w.size).speed(0.1).range(0.1..=1000.0));
+                ui.end_row();
+                ui.label("左端 x");
+                ui.add(egui::DragValue::new(&mut w.x).speed(0.1));
+                ui.end_row();
+                ui.label("ベースライン y");
+                ui.add(egui::DragValue::new(&mut w.y).speed(0.1));
+                ui.end_row();
+            });
+            ui.label(
+                egui::RichText::new("文字の形を節点と曲線のパスにします（文字としては残りません）。字詰め・合字は使いません。フォントを輪郭にして配ってよいかは、フォントごとの使用条件を確かめてください。")
+                    .color(COLOR_DIM)
+                    .small(),
+            );
+            if ui.add_enabled(self.settings.text_font.is_some(), egui::Button::new("パスにして足す")).clicked() {
+                add = true;
+            }
+        });
+        if add {
+            match self.settings.text_font.clone().map(std::fs::read) {
+                Some(Ok(data)) => self.add_text_path(&data, &w.text, w.size, w.x, w.y),
+                Some(Err(e)) => self.set_status(false, format!("フォントを読めません: {e}")),
+                None => {}
+            }
+        }
+        if open {
+            self.text_window = Some(w);
+        }
+    }
+
+    /// 文字をパスにして足し、選ぶ。
+    pub fn add_text_path(&mut self, font: &[u8], text: &str, size: f64, x: f64, y: f64) {
+        let id = self.recipe.fresh_id("text");
+        match vmon_core::text::text_to_path(font, text, x, y, size, id.clone()) {
+            Ok(t) => {
+                let n = t.entity.paths.as_ref().map_or(0, Vec::len);
+                self.edit(None, |r| r.entities.push(t.entity));
+                self.set_selection(&[self.recipe.entities.len() - 1], None);
+                let mut msg = format!("文字をパス「{id}」にしました（部分 {n}）");
+                if !t.missing.is_empty() {
+                    msg.push_str(&format!("。このフォントにない文字は飛ばしました: {}", t.missing.iter().collect::<String>()));
+                }
+                self.set_status(t.missing.is_empty(), msg);
+            }
+            Err(m) => self.set_status(false, m),
+        }
+    }
+
+    /// AI への修正依頼文を作るウィンドウ。アプリが見つけた問題と今のレシピに、人の依頼を添える。
+    pub(crate) fn ai_request_window(&mut self, ctx: &egui::Context) {
+        if !self.ai_window.0 {
+            return;
+        }
+        let mut open = true;
+        let mut copy = false;
+        let text = vmon_core::ai::fix_request(&self.recipe, &self.ev, &self.ai_window.1);
+        egui::Window::new("AI に修正を頼む").open(&mut open).default_width(520.0).show(ctx, |ui| {
+            ui.label("依頼（任意）: 例「タブをもう少し広く」「線を細めに」");
+            ui.add(egui::TextEdit::multiline(&mut self.ai_window.1).desired_rows(3).desired_width(f32::INFINITY));
+            ui.separator();
+            match &text {
+                Some(t) => {
+                    let n = t.lines().filter(|l| l.starts_with("- [")).count();
+                    ui.label(if n > 0 { format!("アプリが見つけた問題 {n} 件と今のレシピを添えます") } else { "問題は見つかっていません。依頼と今のレシピを添えます".into() });
+                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(t.as_str()).monospace().small()).wrap());
+                    });
+                    if ui.button("依頼文をコピー").clicked() {
+                        copy = true;
+                    }
+                    ui.label(
+                        egui::RichText::new("チャット AI に貼り付け、返ってきた答えは「AI → AI の返答を貼り付けて取り込む」で、違いを見ながら取り込めます")
+                            .color(crate::widgets::COLOR_DIM)
+                            .small(),
+                    );
+                }
+                None => {
+                    ui.colored_label(crate::widgets::COLOR_OK, "✔ エラー・満たしていない拘束・にじむ辺はありません。依頼を書くと依頼文を作れます");
+                }
+            }
+        });
+        if copy && let Some(t) = text {
+            ctx.copy_text(t);
+            self.set_status(true, "修正依頼文をコピーしました。チャット AI に貼り付けてください");
+        }
+        self.ai_window.0 = open;
+    }
+
+    pub(crate) fn review_window(&mut self, ctx: &egui::Context) {
+        let Some(rv) = self.review.as_mut() else { return };
+        let mut open = true;
+        let mut action: Option<&str> = None;
+        egui::Window::new("AI の返答を取り込む")
+            .open(&mut open)
+            .default_size([560.0, 480.0])
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.label("今のレシピとの違いです。取り込む変更に印を付けてください（取り込んだあとも元に戻すで取り消せます）。");
+                ui.horizontal(|ui| {
+                    if ui.small_button("全部選ぶ").clicked() {
+                        rv.accept.iter_mut().for_each(|a| *a = true);
+                    }
+                    if ui.small_button("全部外す").clicked() {
+                        rv.accept.iter_mut().for_each(|a| *a = false);
+                    }
+                    let n = rv.accept.iter().filter(|a| **a).count();
+                    ui.label(RichText::new(format!("{n} / {} を選択", rv.accept.len())).color(COLOR_DIM));
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                    egui::Grid::new("review_grid").num_columns(3).striped(true).show(ui, |ui| {
+                        for (c, a) in rv.changes.iter().zip(rv.accept.iter_mut()) {
+                            let col = match c.kind {
+                                vmon_core::merge::ChangeKind::Added => COLOR_OK,
+                                vmon_core::merge::ChangeKind::Removed => COLOR_BAD,
+                                vmon_core::merge::ChangeKind::Changed => COLOR_WARN,
+                            };
+                            ui.checkbox(a, "");
+                            let head = if c.key.is_empty() { c.section.label().to_string() } else { format!("{} {}", c.section.label(), c.key) };
+                            ui.horizontal(|ui| {
+                                ui.colored_label(col, c.kind.label());
+                                ui.label(RichText::new(head).strong());
+                            });
+                            ui.label(RichText::new(&c.summary).monospace().small());
+                            ui.end_row();
+                        }
+                    });
+                });
+                ui.label(RichText::new("拘束とモディファイアは一覧ごと置き換えます。削除した図形を参照している拘束は、取り込んだあと診断に出ます。").color(COLOR_DIM).small());
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new("選んだ変更を取り込む").strong()).clicked() {
+                        action = Some("merge");
+                    }
+                    if ui.button("全部置き換える").clicked() {
+                        action = Some("replace");
+                    }
+                    if ui.button("やめる").clicked() {
+                        action = Some("cancel");
+                    }
+                });
+            });
+        if !open {
+            action = Some("cancel");
+        }
+        match action {
+            Some("merge") => {
+                let rv = self.review.take().unwrap();
+                let n = rv.accept.iter().filter(|a| **a).count();
+                let merged = vmon_core::merge::merge(&self.recipe, &rv.new, &rv.changes, &rv.accept);
+                self.edit(None, |r| *r = merged);
+                self.selected = self.selected.filter(|s| *s < self.recipe.entities.len());
+                self.selected2 = None;
+                let errs = self.ev.error_count();
+                self.set_status(errs == 0, format!("{n} か所の変更を取り込みました{}", if errs > 0 { format!("（エラー {errs} 件。診断を確認してください）") } else { String::new() }));
+            }
+            Some("replace") => {
+                let rv = self.review.take().unwrap();
+                self.replace_recipe(rv.new);
+                self.set_status(true, "レシピを置き換えました");
+            }
+            Some(_) => {
+                self.review = None;
+            }
+            None => {}
+        }
+    }
+
+    pub(crate) fn import_notes_window(&mut self, ctx: &egui::Context) {
+        if self.import_notes.is_empty() {
+            return;
+        }
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new("SVG の読み込み")
+            .open(&mut open)
+            .default_width(420.0)
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.label("次のものは読み込まなかったか、形を近似しました。");
+                ui.separator();
+                for n in &self.import_notes {
+                    ui.label(format!("・{n}"));
+                }
+                ui.separator();
+                ui.label(RichText::new("寸法は数のまま入っています。「変数に」や拘束で、あとからレシピらしく直せます。").color(COLOR_DIM).small());
+                if ui.button("閉じる").clicked() {
+                    close = true;
+                }
+            });
+        if !open || close {
+            self.import_notes.clear();
+        }
+    }
+}
