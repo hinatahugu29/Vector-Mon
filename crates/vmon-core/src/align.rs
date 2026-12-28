@@ -198,6 +198,85 @@ fn align_one(recipe: &mut Recipe, base: usize, i: usize, edge: Edge, as_expr: bo
     Ok(())
 }
 
+/// 選んだ図形を、並びを崩さずひとかたまりのまま、キャンバスの左右（`horizontal`）か上下の中央へ動かす。
+///
+/// 線形配列で増えた分も含めた全体で測る。`as_expr` で図形が 1 つだけなら、位置を `$cx` / `$cy` の式にする
+/// （キャンバスの大きさを変えても中央に残る）。1 つでも動かせない図形があれば、何も変えずに理由を返す。
+/// 動かしたら `Ok(true)`、もともと中央なら `Ok(false)`。
+pub fn center_on_canvas(recipe: &mut Recipe, entities: &[usize], horizontal: bool, as_expr: bool) -> Result<bool, String> {
+    let (lo_edge, mid, hi_edge) = if horizontal { (Edge::Left, Edge::CenterX, Edge::Right) } else { (Edge::Top, Edge::CenterY, Edge::Bottom) };
+    let ends = |r: &Recipe| entities.iter().map(|&i| Ok((scalar(r, i, lo_edge)?, scalar(r, i, hi_edge)?))).collect::<Result<Vec<(f64, f64)>, String>>();
+    let ev = evaluate(recipe);
+    let old = ends(recipe)?;
+    let (mut lo, mut hi) = old.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), e| (a.min(e.0), b.max(e.1)));
+    if lo > hi {
+        return Err("図形を選んでください".into());
+    }
+    for it in ev.scene.iter().filter(|it| it.copy) {
+        let Some(k) = entities.iter().position(|&i| i == it.entity) else { continue };
+        let [a, b, c, d, e, f] = it.transform.0;
+        let (scale, skew, shift) = if horizontal { (a, c, e) } else { (d, b, f) };
+        if (scale - 1.0).abs() > 1e-9 || skew.abs() > 1e-9 {
+            let id = &recipe.entities[it.entity].id;
+            return Err(format!("「{id}」はミラーか回転配列で増えています。図形でなく、モディファイアの軸か中心をキャンバスの中央にしてください"));
+        }
+        lo = lo.min(old[k].0 + shift);
+        hi = hi.max(old[k].1 + shift);
+    }
+    let center = (lo + hi) / 2.0;
+    let delta = (if horizontal { ev.width } else { ev.height }) / 2.0 - center;
+    let still = delta.abs() <= TOLERANCE;
+    let mut next = recipe.clone();
+    let mut blocked: Vec<(usize, String)> = Vec::new();
+    if let ([i], true) = (entities, as_expr) {
+        // 三角形や星は、図形の中心と、見た目の端の真ん中が違う
+        let off = round4(scalar(recipe, *i, mid)? - center);
+        let canvas = if horizontal { "$cx" } else { "$cy" };
+        let anchor = match off {
+            o if o.abs() <= TOLERANCE => canvas.to_string(),
+            o if o > 0.0 => format!("{canvas} + {}", fmt_num(o)),
+            o => format!("{canvas} - {}", fmt_num(-o)),
+        };
+        match place_exprs(recipe, &ev, *i, mid, &anchor) {
+            Ok(v) => {
+                for (k, t) in v {
+                    next.entities[*i].set_field(&k, Num::Expr(t));
+                }
+            }
+            Err(_) if still => return Ok(false),
+            Err(m) => return Err(m),
+        }
+    } else {
+        if still {
+            return Ok(false);
+        }
+        for &i in entities {
+            match free_keys(recipe, i, horizontal) {
+                Ok(keys) => {
+                    let ee = ev.entities[i].as_ref().map_err(Clone::clone)?;
+                    for k in keys {
+                        let v = ee.value(&k).ok_or_else(|| format!("{k} を評価できません"))?;
+                        next.entities[i].set_field(&k, Num::lit(v + delta));
+                    }
+                }
+                // ほかの選んだ図形の式で決まっているなら、一緒に動くので、あとで確かめる
+                Err(m) => blocked.push((i, m)),
+            }
+        }
+    }
+    if evaluate(&next).error_count() > ev.error_count() {
+        return Err("動かすと式が計算できなくなります".into());
+    }
+    for (&i, (was, now)) in entities.iter().zip(old.iter().zip(ends(&next)?)) {
+        if (now.0 - was.0 - delta).abs() > 1e-3 || (now.1 - was.1 - delta).abs() > 1e-3 {
+            let why = blocked.iter().find(|b| b.0 == i).or(blocked.first()).map(|b| b.1.clone());
+            return Err(why.unwrap_or_else(|| format!("「{}」がほかの図形の式で動くため、形を保てません", recipe.entities[i].id)));
+        }
+    }
+    *recipe = next;
+    Ok(true)
+}
+
 /// 拘束が「端どうしが同じ」（`a.left` と `b.left` など、どちらも端か中央）なら、(a の図形, 端, b の図形, 端)。
 fn edge_pair(recipe: &Recipe, c: &Constraint) -> Option<[(usize, Edge); 2]> {
     if c.kind != "equal" || !c.enabled {

@@ -83,6 +83,7 @@ impl VectorMonApp {
                 let n = im.recipe.entities.len();
                 self.load_recipe_fresh(im.recipe, None);
                 self.dirty = true;
+                self.settings.add_recent(&p);
                 let errs = self.ev.error_count();
                 self.set_status(
                     errs == 0,
@@ -114,6 +115,38 @@ impl VectorMonApp {
         self.go(Leave::Open(p));
     }
 
+    /// 最近使ったファイルを開く。もうないものは一覧から外す。
+    pub fn open_recent(&mut self, p: PathBuf) {
+        if p.exists() {
+            self.open_path(p);
+        } else {
+            self.settings.remove_recent(&p);
+            self.set_status(false, format!("{} が見つからないので、一覧から外しました", p.display()));
+        }
+    }
+
+    /// 窓に落とされたファイルを「開く」と同じように開く。乗せている間は案内を出す。
+    pub(crate) fn dropped_files(&mut self, ctx: &egui::Context) {
+        let (hovering, paths) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>()));
+        if hovering {
+            let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
+            let r = ctx.content_rect();
+            p.rect_filled(r, 0.0, egui::Color32::from_black_alpha(170));
+            p.text(r.center(), egui::Align2::CENTER_CENTER, "離すと開きます（レシピ・セットの JSON か SVG）", egui::FontId::proportional(22.0), egui::Color32::WHITE);
+        }
+        let Some(first) = paths.first() else { return };
+        // 開けない種類なら、未保存の確認を出す前に断る
+        if !first.extension().is_some_and(|e| e.eq_ignore_ascii_case("json") || e.eq_ignore_ascii_case("svg")) {
+            self.set_status(false, format!("{} は開けません。レシピかセットの JSON、または SVG を落としてください", first.display()));
+            return;
+        }
+        self.open_path(first.clone());
+        if paths.len() > 1 {
+            let (ok, m) = self.status.take().map_or((true, String::new()), |(ok, m, _)| (ok, m + "。"));
+            self.set_status(ok, format!("{m}一度に開けるのは 1 つなので、最初のファイルだけにしました"));
+        }
+    }
+
     fn open_path_now(&mut self, p: PathBuf) {
         if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
             self.import_svg_now(p);
@@ -136,7 +169,7 @@ impl VectorMonApp {
                 } else {
                     self.set_status(true, format!("{} を開きました。このアプリの知らない項目（{}）は、保存してもそのまま残します", p.display(), unknown.join("、")));
                 }
-                self.settings.last_path = Some(p);
+                self.settings.add_recent(&p);
             }
             Err(e) => self.set_status(false, format!("{} を開けません: {e}", p.display())),
         }
@@ -169,7 +202,7 @@ impl VectorMonApp {
             Ok(()) => {
                 self.dirty = false;
                 self.set_status(true, format!("{} に保存しました", path.display()));
-                self.settings.last_path = Some(path.clone());
+                self.settings.add_recent(&path);
                 self.path = Some(path);
             }
             Err(e) => self.set_status(false, format!("保存できません: {e}")),
@@ -698,6 +731,53 @@ mod tests {
         a.start(Some(old.session()), Some(pb));
         assert!(a.leave.is_none());
         assert_eq!(radius(&a), 4.0);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[derive(Debug)]
+    struct Dropped(PathBuf);
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+    fn drop_on(a: &mut VectorMonApp, files: &[PathBuf]) {
+        let ctx = egui::Context::default();
+        for frame in 0..3 {
+            let mut input = egui::RawInput::default();
+            match frame {
+                0 => input.hovered_files.push(egui::HoveredFile { path: Some(files[0].clone()), ..Default::default() }),
+                1 => input.dropped_files = files.iter().map(|f| std::sync::Arc::new(Dropped(f.clone())) as _).collect(),
+                _ => {}
+            }
+            let mut out = ctx.run_ui(input, |_| a.dropped_files(&ctx));
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn dropped_files_open_like_the_open_menu() {
+        let d = temp("drop");
+        let (pa, pb) = (icon(&d, "a.json", 3.0), icon(&d, "b.JSON", 4.0));
+        let mut a = app();
+        drop_on(&mut a, &[pa.clone(), pb.clone()]);
+        assert_eq!((radius(&a), a.path.clone()), (3.0, Some(pa.clone())));
+        assert!(a.status.as_ref().unwrap().1.contains("最初のファイルだけ"));
+        set_radius(&mut a, 5.0);
+        // 開けない種類では、確認も出さない
+        drop_on(&mut a, &[d.join("photo.png")]);
+        assert!(a.leave.is_none() && !a.status.as_ref().unwrap().0);
+        drop_on(&mut a, std::slice::from_ref(&pb));
+        assert_eq!((radius(&a), a.leave.clone()), (5.0, Some(Leave::Open(pb.clone()))), "未保存なら確かめる");
+        a.go_now(Leave::Open(pb.clone()));
+        assert_eq!(a.settings.recent, [pb.clone(), pa.clone()]);
+        // 最近使ったファイル: ないものは外す
+        std::fs::remove_file(&pa).unwrap();
+        a.open_recent(pa);
+        assert_eq!((a.path.clone(), a.settings.recent.clone()), (Some(pb.clone()), vec![pb]));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -29,10 +29,17 @@ fn backup_corrupt(path: &std::path::Path) {
     let _ = std::fs::rename(path, bak);
 }
 
+/// 最近使ったファイルを覚えておく数。
+const RECENT_MAX: usize = 8;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub last_path: Option<PathBuf>,
+    /// 最近使ったファイル（新しい順。レシピ・セット・SVG）
+    pub recent: Vec<PathBuf>,
+    /// 前の版の設定（最後のファイル 1 つだけ）。読むときに `recent` へ移す
+    #[serde(skip_serializing)]
+    last_path: Option<PathBuf>,
     pub snap: f64,
     pub dark_canvas: bool,
     pub show_grid: bool,
@@ -54,6 +61,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            recent: Vec::new(),
             last_path: None,
             snap: 0.5,
             dark_canvas: false,
@@ -78,10 +86,35 @@ impl Settings {
         let Ok(text) = std::fs::read_to_string(&path) else {
             return Self::default();
         };
-        serde_json::from_str(&text).unwrap_or_else(|_| {
+        Self::parse(&text).unwrap_or_else(|_| {
             backup_corrupt(&path);
             Self::default()
         })
+    }
+
+    fn parse(text: &str) -> serde_json::Result<Self> {
+        let mut s: Self = serde_json::from_str(text)?;
+        if let Some(p) = s.last_path.take()
+            && s.recent.is_empty()
+        {
+            s.recent.push(p);
+        }
+        Ok(s)
+    }
+
+    /// 最近使ったファイルの先頭に入れる（同じものは 1 つにまとめる）。
+    pub fn add_recent(&mut self, p: &std::path::Path) {
+        let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        self.remove_recent(&p);
+        self.recent.insert(0, p);
+        self.recent.truncate(RECENT_MAX);
+    }
+
+    pub fn remove_recent(&mut self, p: &std::path::Path) {
+        // Windows のファイル名は大文字と小文字を区別しない
+        let key = |p: &std::path::Path| if cfg!(windows) { p.to_string_lossy().to_lowercase() } else { p.to_string_lossy().into_owned() };
+        let k = key(p);
+        self.recent.retain(|q| key(q) != k);
     }
     pub fn save(&self) {
         if let Some(path) = config_dir().map(|d| d.join("settings.json"))
@@ -146,5 +179,30 @@ pub fn save_session(s: &Session) {
         && let Ok(json) = serde_json::to_string_pretty(s)
     {
         let _ = vmon_core::write_atomic(&path, json.as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_files_are_unique_newest_first_and_limited() {
+        let mut s = Settings::default();
+        for i in 0..12 {
+            s.add_recent(&std::env::temp_dir().join(format!("i{i}.json")));
+        }
+        assert_eq!(s.recent.len(), RECENT_MAX);
+        let old = s.recent[5].clone();
+        s.add_recent(&old);
+        assert_eq!((s.recent.len(), &s.recent[0]), (RECENT_MAX, &old));
+        s.remove_recent(&old);
+        assert!(!s.recent.contains(&old));
+        // 書いて読んでも同じ。前の版の設定は、最後のファイルを引き継ぐ
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("last_path"));
+        assert_eq!(Settings::parse(&json).unwrap().recent, s.recent);
+        assert_eq!(Settings::parse(r#"{ "last_path": "a.json", "snap": 1.0 }"#).unwrap().recent, [PathBuf::from("a.json")]);
+        assert!(Settings::parse(r#"{ "last_path": null }"#).unwrap().recent.is_empty());
     }
 }

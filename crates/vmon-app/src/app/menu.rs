@@ -5,6 +5,10 @@ use super::*;
 impl VectorMonApp {
     pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
         let typing = ctx.egui_wants_keyboard_input();
+        // 入力欄の中では、文字の全選択のまま
+        if !typing && self.canvas.drag.is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+            self.select_all();
+        }
         let (undo, redo, save, open, del, esc) = ctx.input_mut(|i| {
             let cmd = egui::Modifiers::COMMAND;
             let cmd_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
@@ -162,6 +166,23 @@ impl VectorMonApp {
                     ui.close();
                     self.open_dialog();
                 }
+                ui.add_enabled_ui(!self.settings.recent.is_empty(), |ui| {
+                    ui.menu_button("最近使ったファイル", |ui| {
+                        for p in self.settings.recent.clone() {
+                            let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                            let dir = p.parent().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                            if ui.button(format!("{name}（{dir}）")).on_hover_text(p.display().to_string()).clicked() {
+                                ui.close();
+                                self.open_recent(p);
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("一覧を消す").on_hover_text("ファイルは消しません").clicked() {
+                            ui.close();
+                            self.settings.recent.clear();
+                        }
+                    });
+                });
                 if ui.button("SVG を読み込む...").on_hover_text("SVG の図形（線・矩形・円・楕円・折れ線・path）からレシピの下書きを作ります。寸法は数のまま入るので、変数や拘束はあとから付けます").clicked() {
                     ui.close();
                     self.import_svg_dialog();
@@ -216,6 +237,10 @@ impl VectorMonApp {
                 if ui.add_enabled(self.history.can_redo(), egui::Button::new("やり直す  Ctrl+Y")).clicked() {
                     ui.close();
                     self.redo();
+                }
+                if ui.button("全部選ぶ  Ctrl+A").clicked() {
+                    ui.close();
+                    self.select_all();
                 }
                 ui.separator();
                 if ui.button("レシピ JSON を編集...").clicked() {

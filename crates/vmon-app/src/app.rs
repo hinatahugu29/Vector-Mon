@@ -342,6 +342,39 @@ impl VectorMonApp {
         self.set_status(rep.skipped.is_empty(), msg);
     }
 
+    /// 選んだ図形を、ひとかたまりのままキャンバスの中央へ動かす。
+    pub fn center_shapes(&mut self, shapes: &[usize], horizontal: bool) {
+        let what = if horizontal { "左右" } else { "上下" };
+        let mut r = self.recipe.clone();
+        let moved = match vmon_core::align::center_on_canvas(&mut r, shapes, horizontal, self.align_as_expr) {
+            Ok(m) => m,
+            Err(m) => return self.set_status(false, format!("中央に動かせませんでした: {m}")),
+        };
+        if !moved {
+            return self.set_status(true, format!("もう{what}の中央にあります"));
+        }
+        let broken = |ev: &Evaluation| ev.constraints.iter().filter(|c| c.state == vmon_core::constraints::ConstraintState::Violated).count();
+        let before = broken(&self.ev);
+        self.edit(None, |cur| *cur = r);
+        if broken(&self.ev) > before {
+            self.set_status(false, format!("キャンバスの{what}の中央へ動かしましたが、選んでいない図形との拘束が崩れました"));
+        } else {
+            self.set_status(true, format!("キャンバスの{what}の中央へ動かしました"));
+        }
+    }
+
+    /// 見えている図形を全部選ぶ（非表示と、隠している作図補助線は選ばない）。
+    pub fn select_all(&mut self) {
+        let mut v: Vec<usize> = self.ev.scene.iter().filter(|s| !s.copy && (!s.construction || self.settings.show_construction)).map(|s| s.entity).collect();
+        v.sort_unstable();
+        v.dedup();
+        self.selected2 = None;
+        self.canvas.node_sel = None;
+        let primary = self.selected;
+        self.set_selection(&v, primary);
+        self.set_status(true, format!("{} 個の図形を選びました", v.len()));
+    }
+
     /// 選んだ図形を等間隔に並べる（間隔は新しいパラメータ）。
     pub fn distribute_shapes(&mut self, shapes: &[usize], horizontal: bool) {
         let mut r = self.recipe.clone();
@@ -549,6 +582,7 @@ impl eframe::App for VectorMonApp {
         self.flush_autosave(false);
         self.close_window(&ctx);
         self.leave_window(&ctx);
+        self.dropped_files(&ctx);
         self.update_title(&ctx);
         // ドラッグ中・ホイールを回している間（0.6 秒）は 1 回の Undo にまとめる
         let wheeling = crate::widgets::last_wheel_edit(&ctx).is_some_and(|t| t.elapsed() < Duration::from_millis(600));

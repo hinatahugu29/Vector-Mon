@@ -216,3 +216,71 @@ fn baking_equal_uses_the_named_property() {
     assert!(bake_constraint(&mut r, 1).unwrap().contains("eye.rx = @dot.d"));
     assert!(satisfied(&r));
 }
+
+#[test]
+fn center_moves_shapes_as_one_group() {
+    use vmon_core::align::center_on_canvas;
+    for h in [true, false] {
+        let (lo, hi) = if h { ("left", "right") } else { ("top", "bottom") };
+        let mid = |r: &Recipe, id: &str| (at(r, id, lo) + at(r, id, hi)) / 2.0;
+        // 1 つずつ: どの種類も中央に来る。式にすると、キャンバスを変えても中央のまま
+        for i in 0..7 {
+            for as_expr in [false, true] {
+                let mut r = recipe(SHAPES);
+                let id = r.entities[i].id.clone();
+                let size = at(&r, &id, hi) - at(&r, &id, lo);
+                center_on_canvas(&mut r, &[i], h, as_expr).unwrap();
+                assert!(close(mid(&r, &id), 12.0) && close(at(&r, &id, hi) - at(&r, &id, lo), size), "{id} {h} {as_expr}");
+                (r.canvas.width, r.canvas.height) = (Num::Lit(32.0), Num::Lit(32.0));
+                assert!(close(mid(&r, &id), if as_expr { 16.0 } else { 12.0 }), "{id} {h} {as_expr}");
+            }
+        }
+        // まとめて: 並びはそのまま、全体が中央
+        let before = recipe(SHAPES);
+        let mut r = before.clone();
+        assert_eq!(center_on_canvas(&mut r, &[0, 1, 2, 3, 4, 5, 6], h, true), Ok(true));
+        let ids: Vec<&str> = before.entities.iter().map(|e| e.id.as_str()).collect();
+        let d = at(&r, ids[0], lo) - at(&before, ids[0], lo);
+        assert!(ids.iter().all(|id| close(at(&r, id, lo) - at(&before, id, lo), d)));
+        let (a, b) = ids.iter().fold((f64::MAX, f64::MIN), |(a, b), id| (a.min(at(&r, id, lo)), b.max(at(&r, id, hi))));
+        assert!(close(a + b, 24.0));
+        assert_eq!(center_on_canvas(&mut r, &[0, 1, 2, 3, 4, 5, 6], h, false), Ok(false), "もう中央");
+    }
+}
+
+#[test]
+fn center_handles_expressions_and_copies() {
+    use vmon_core::align::center_on_canvas;
+    // b は a に式で付いているので、a を動かせば一緒に動く
+    let mut r = recipe(
+        r#"{ "id": "a", "type": "rect", "x": 2, "y": 4, "w": 4, "h": 4 },
+           { "id": "b", "type": "rect", "x": "@a.right + 2", "y": 4, "w": 4, "h": 4 }"#,
+    );
+    assert_eq!(center_on_canvas(&mut r, &[0, 1], true, false), Ok(true));
+    assert!(close(at(&r, "a", "left"), 7.0) && close(at(&r, "b", "right"), 17.0));
+    // 動かせない図形があれば、全体を変えない
+    let mut r = recipe(
+        r#"{ "id": "a", "type": "rect", "x": 2, "y": 4, "w": 4, "h": 4 },
+           { "id": "b", "type": "circle", "cx": "$pad + 7", "cy": 4, "r": 1 }"#,
+    );
+    let before = r.clone();
+    assert!(center_on_canvas(&mut r, &[0, 1], true, false).unwrap_err().contains("b.cx"));
+    assert_eq!(r, before);
+    // 線形配列は、増えた分も含めて測る（3 個で 2〜14 → 6〜18）
+    let array = |m: &str| {
+        let mut r = recipe(r#"{ "id": "a", "type": "rect", "x": 2, "y": 4, "w": 2, "h": 4 }"#);
+        r.modifiers = serde_json::from_str(m).unwrap();
+        assert_eq!(evaluate(&r).error_count(), 0);
+        r
+    };
+    for as_expr in [false, true] {
+        let mut r = array(r#"[{ "type": "linear_array", "entities": ["a"], "count": 3, "dx": 5, "dy": 0 }]"#);
+        assert_eq!(center_on_canvas(&mut r, &[0], true, as_expr), Ok(true));
+        assert!(close(at(&r, "a", "left"), 6.0), "{}", at(&r, "a", "left"));
+    }
+    // 左右のミラー: 左右には動かさない（見た目が崩れる）が、上下には動かせる
+    let mut r = array(r#"[{ "type": "mirror", "entities": ["a"], "axis": "vertical", "at": 12 }]"#);
+    assert!(center_on_canvas(&mut r, &[0], true, false).unwrap_err().contains("ミラー"));
+    assert_eq!(center_on_canvas(&mut r, &[0], false, false), Ok(true));
+    assert!(close(at(&r, "a", "cy"), 12.0));
+}

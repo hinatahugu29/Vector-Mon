@@ -97,7 +97,7 @@ impl VectorMonApp {
                 let first = st.icons.iter().position(|i| i.recipe.is_ok());
                 let bad = st.icons.iter().filter(|i| i.recipe.is_err()).count();
                 self.set = Some(st);
-                self.settings.last_path = Some(path.clone());
+                self.settings.add_recent(&path);
                 match first {
                     Some(i) => self.open_set_icon(i),
                     // 前に開いていたレシピを残すと、セットのものに見えてしまう

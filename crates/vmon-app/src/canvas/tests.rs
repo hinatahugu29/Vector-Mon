@@ -945,3 +945,50 @@ fn dragging_an_aligned_shape_moves_the_others_without_resizing() {
         assert_eq!(got, [6.0, 6.0, 8.0, 2.0, 6.0, 19.0], "{id} を動かしたとき");
     }
 }
+
+/// Ctrl+A は見えている図形だけを選び、入力欄にカーソルがあるときは何もしない。中央へはまとめて動く。
+#[test]
+fn select_all_then_center_keeps_the_layout() {
+    let mut app = app_with(
+        r#"{ "id": "a", "type": "circle", "cx": 4, "cy": 5, "r": 2 },
+           { "id": "h", "type": "circle", "cx": 1, "cy": 1, "r": 1, "hidden": true },
+           { "id": "g", "type": "line", "x1": 0, "y1": 0, "x2": 1, "y2": 0, "construction": true },
+           { "id": "b", "type": "rect", "x": 8, "y": 3, "w": 4, "h": 6 }"#,
+    );
+    let press = |app: &mut VectorMonApp, focus: bool| {
+        let ctx = egui::Context::default();
+        let mut text = "abc".to_string();
+        for frame in 0..3 {
+            let mut input = egui::RawInput::default();
+            if frame == 2 {
+                input.events.push(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
+                input.events.push(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                app.shortcuts(&ctx);
+                let r = ui.text_edit_singleline(&mut text);
+                if focus {
+                    r.request_focus();
+                }
+            });
+            out.textures_delta.clear();
+        }
+    };
+    press(&mut app, true);
+    assert!(app.selection().is_empty());
+    app.settings.show_construction = false;
+    press(&mut app, false);
+    assert_eq!(app.selection(), [0, 3]);
+    assert!(app.canvas.tool == Tool::Select);
+    app.center_shapes(&[0, 3], true);
+    app.center_shapes(&[0, 3], false);
+    let v = |app: &VectorMonApp, i: usize, k: &str| app.ev.entities[i].as_ref().unwrap().value(k).unwrap();
+    assert_eq!([v(&app, 0, "cx"), v(&app, 3, "x"), v(&app, 0, "cy"), v(&app, 3, "y")], [9.0, 13.0, 11.0, 9.0]);
+    assert_eq!(v(&app, 1, "cx"), 1.0);
+    app.undo();
+    app.undo();
+    assert_eq!(v(&app, 0, "cx"), 4.0);
+    app.settings.show_construction = true;
+    app.select_all();
+    assert_eq!(app.selection().len(), 3);
+}

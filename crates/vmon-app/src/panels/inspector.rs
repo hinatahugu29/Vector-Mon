@@ -255,17 +255,20 @@ pub(super) fn field_step(key: &str, snap: f64) -> (f64, Option<f64>, Option<f64>
     }
 }
 
-/// 揃える・等間隔: 図形を 2 つ以上選んでいるときだけ出す（Ctrl+クリックの 2 つ目も数える）。
+/// 揃える・等間隔（図形を 2 つ以上選んでいるときだけ。Ctrl+クリックの 2 つ目も数える）と、キャンバスの中央へ動かす。
 pub(super) fn align_section(app: &mut VectorMonApp, ui: &mut egui::Ui, i: usize) {
     use vmon_core::align::Edge;
     let mut shapes = app.selection();
     if let Some(j) = app.selected2.filter(|j| *j < app.recipe.entities.len() && !shapes.contains(j)) {
         shapes.push(j);
     }
+    ui.add_space(4.0);
     if shapes.len() < 2 {
+        ui.label(RichText::new("キャンバスの中央へ").strong());
+        center_buttons(app, ui, &shapes);
+        ui.checkbox(&mut app.align_as_expr, "位置を式にする").on_hover_text("位置を $cx・$cy の式にして、キャンバスの大きさを変えても中央に残るようにします（ドラッグでは動かせなくなります。「数値に固定」で戻せます）");
         return;
     }
-    ui.add_space(4.0);
     ui.label(RichText::new(format!("揃える（{} 個、{} が基準）", shapes.len(), app.recipe.entities[i].id)).strong());
     let mut edge = None;
     let mut spread = None;
@@ -286,12 +289,24 @@ pub(super) fn align_section(app: &mut VectorMonApp, ui: &mut egui::Ui, i: usize)
             }
         });
     }
+    ui.label("キャンバスの中央へ（ひとかたまりで）");
+    center_buttons(app, ui, &shapes);
     if let Some(e) = edge {
         app.align_shapes(&shapes, e);
     }
     if let Some(h) = spread {
         app.distribute_shapes(&shapes, h);
     }
+}
+
+fn center_buttons(app: &mut VectorMonApp, ui: &mut egui::Ui, shapes: &[usize]) {
+    ui.horizontal_wrapped(|ui| {
+        for (horizontal, label) in [(true, "左右の中央へ"), (false, "上下の中央へ")] {
+            if ui.small_button(label).on_hover_text("選んだ図形を、並びを変えずにキャンバスの中央へ動かします。線の太さは数えません").clicked() {
+                app.center_shapes(shapes, horizontal);
+            }
+        }
+    });
 }
 
 /// 関係を付ける: 選んだ図形（と Ctrl+クリックした 2 つ目）に付けられる拘束を挙げ、押すと付けて解く。
