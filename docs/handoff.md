@@ -6,7 +6,7 @@ Vector-Mon の作業を、次の人（人でも AI でも）が続けられる�
 ## 1. いまの状態
 
 - ブランチは `main` だけ。`origin` は GitHub の hinatahugu29/Vector-Mon。
-- `cargo test --workspace` は 222 件すべて通る。`cargo clippy --workspace --all-targets` の警告は 0。
+- `cargo test --workspace` は 226 件すべて通る。`cargo clippy --workspace --all-targets` の警告は 0。
 - リリースビルド（`target\release\vector-mon.exe`・`vector-mon-cli.exe`）は最後のコードで作り直してある。
 - CLI の `check --strict` は `examples/recipes/` のすべてと、`set examples/sets/essentials.json --strict`（20 アイコン）で通る。
 - リポジトリ直下の `agent-work-log.json` は、この作業で作ったものではない。中身には触れず、コミットもしていない。
@@ -58,7 +58,8 @@ Vector-Mon の作業を、次の人（人でも AI でも）が続けられる�
 
 | コミット | 内容 |
 |---|---|
-| （89ecfb8 の次） | 図形を消すと、対象や型がなくなったモディファイアも消す。点検の見出しにエラーを出す |
+| （002888d の次） | SVG の読み込み（詰めた円弧の旗、塗りの穴、`evenodd`、非表示、割合、楕円の角丸、破線の知らせ）と、桁外れの値で固まる・落ちるのを直す |
+| 002888d | 図形を消すと、対象や型がなくなったモディファイアも消す。点検の見出しにエラーを出す |
 | 89ecfb8 | ちらつき（Windows では DirectX 12 で描く）、SVG の不透明度の二重掛け、捨てた変更が戻る、極端な入力で MCP が固まる・落ちる、選ぶ窓が別の画面に出る、点の説明が読めない、を直す |
 | 75a330d | 元に戻して保存済みと同じになったら、未保存の印を消す |
 | 48bf66e | Ctrl+A、キャンバスの中央へ、ファイルのドラッグ＆ドロップ、最近使ったファイル |

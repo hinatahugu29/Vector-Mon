@@ -109,6 +109,12 @@ struct St {
     /// `fill-opacity`・`stroke-opacity`（親から受け継ぎ、書けば置き換わる）。
     fill_opacity: Option<f64>,
     stroke_opacity: Option<f64>,
+    /// `fill-rule="evenodd"`。
+    evenodd: bool,
+    /// `visibility="hidden"`（子で `visible` に戻せる）。
+    hidden: bool,
+    /// `display="none"`（子も描かれない）。
+    gone: bool,
 }
 
 impl St {
@@ -181,12 +187,20 @@ impl Tf {
 }
 
 fn numbers(s: &str) -> Vec<f64> {
-    let mut out = Vec::new();
+    read_numbers(s, false)
+}
+
+/// 数の並びを読む。`arc` なら円弧の引数（7 個ずつ）で、4・5 個目の旗は 1 文字だけの 0 / 1（`100-20` は 1, 0, 0, -20）。
+fn read_numbers(s: &str, arc: bool) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::new();
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
-        if c.is_ascii_digit() || c == b'-' || c == b'+' || c == b'.' {
+        if arc && matches!(out.len() % 7, 3 | 4) && (c == b'0' || c == b'1') {
+            out.push(if c == b'1' { 1.0 } else { 0.0 });
+            i += 1;
+        } else if c.is_ascii_digit() || c == b'-' || c == b'+' || c == b'.' {
             let start = i;
             i += 1;
             let mut dot = c == b'.';
@@ -198,7 +212,11 @@ fn numbers(s: &str) -> Vec<f64> {
                 } else if d == b'.' && !dot && !exp {
                     dot = true;
                     i += 1;
-                } else if (d == b'e' || d == b'E') && !exp {
+                } else if (d == b'e' || d == b'E')
+                    && !exp
+                    // `2em` の e は指数ではない
+                    && matches!(b.get(i + 1..), Some([b'0'..=b'9', ..] | [b'-' | b'+', b'0'..=b'9', ..]))
+                {
                     exp = true;
                     i += 1;
                     if i < b.len() && (b[i] == b'-' || b[i] == b'+') {
@@ -286,17 +304,26 @@ fn color(s: &str, notes: &mut Notes) -> Option<String> {
         return Some(c.into());
     }
     if let Some(inner) = s.strip_prefix("rgb(").and_then(|r| r.strip_suffix(')')) {
-        let v = numbers(inner);
+        let mut v = numbers(inner);
+        if inner.contains('%') {
+            v.iter_mut().for_each(|x| *x *= 2.55);
+        }
         if v.len() == 3 {
-            return Some(format!("#{:02x}{:02x}{:02x}", v[0].clamp(0.0, 255.0) as u8, v[1].clamp(0.0, 255.0) as u8, v[2].clamp(0.0, 255.0) as u8));
+            return Some(format!("#{:02x}{:02x}{:02x}", v[0].round().clamp(0.0, 255.0) as u8, v[1].round().clamp(0.0, 255.0) as u8, v[2].round().clamp(0.0, 255.0) as u8));
         }
     }
     notes.add(format!("読めない色（{s}）は currentColor にしました"));
     Some("currentColor".into())
 }
 
-/// 要素の属性（と style 属性）で、受け継いだスタイルを上書きする。
-fn apply_style(base: &St, attrs: &BTreeMap<String, String>, notes: &mut Notes) -> St {
+/// 長さ（単位は無視する）。`%` は `whole` に対する割合。
+fn length(v: &str, whole: f64) -> Option<f64> {
+    let n = *numbers(v).first()?;
+    Some(if v.trim_end().ends_with('%') { n / 100.0 * whole } else { n })
+}
+
+/// 要素の属性（と style 属性）で、受け継いだスタイルを上書きする。`diag` は、向きのない長さの割合の基準。
+fn apply_style(base: &St, attrs: &BTreeMap<String, String>, diag: f64, notes: &mut Notes) -> St {
     let mut st = base.clone();
     let mut decl: Vec<(String, String)> = attrs.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     if let Some(s) = attrs.get("style") {
@@ -326,13 +353,16 @@ fn apply_style(base: &St, attrs: &BTreeMap<String, String>, notes: &mut Notes) -
                     st.stroke = color(&v, notes);
                 }
             }
-            "stroke-width" => st.width = numbers(&v).first().copied(),
+            "stroke-width" => st.width = length(&v, diag),
             "stroke-linecap" => st.cap = Some(v),
             "stroke-linejoin" => st.join = Some(if v == "miter-clip" || v == "arcs" { "miter".into() } else { v }),
             "opacity" => own = alpha_value(&v).or(own),
             "fill-opacity" => st.fill_opacity = alpha_value(&v).or(st.fill_opacity),
             "stroke-opacity" => st.stroke_opacity = alpha_value(&v).or(st.stroke_opacity),
-            "fill-rule" if v == "evenodd" => notes.add("fill-rule=\"evenodd\" は扱えないので、穴が塗られることがあります".into()),
+            "fill-rule" => st.evenodd = v == "evenodd",
+            "visibility" => st.hidden = v == "hidden" || v == "collapse",
+            "display" => st.gone = v == "none",
+            "stroke-dasharray" if numbers(&v).iter().any(|n| *n > 0.0) => notes.add("破線は扱えないので、実線にしました".into()),
             "mask" | "clip-path" | "filter" => notes.add(format!("{k} は読み込みません")),
             _ => {}
         }
@@ -367,10 +397,163 @@ enum Part {
     Poly(Vec<P>, bool),
     /// 曲線のある部分: 節点（位置・入る側の取っ手・出る側の取っ手）と、閉じているか。
     Bez(Vec<BNode>, bool),
-    /// 円弧 1 本: 中心・半径・開始角・終了角（時計回り）。
-    Arc(P, f64, f64, f64),
-    /// 楕円の円弧 1 本（軸が縦横のもの）: 中心・横半径・縦半径・開始角・終了角（中心からの向き、時計回り）。
-    EArc(P, f64, f64, f64, f64),
+    /// 円弧 1 本: 中心・半径・開始角・終了角（時計回り）と、元が反時計回りか。
+    Arc(P, f64, f64, f64, bool),
+    /// 楕円の円弧 1 本（軸が縦横のもの）: 中心・横半径・縦半径・開始角・終了角（中心からの向き、時計回り）と、元が反時計回りか。
+    EArc(P, f64, f64, f64, f64, bool),
+}
+
+impl Part {
+    /// パスの節点の並びにする（書かれていた向きのまま）。
+    fn into_nodes(self) -> (Vec<BNode>, bool) {
+        match self {
+            Part::Poly(pts, closed) => (pts.into_iter().map(bn).collect(), closed),
+            Part::Bez(ns, closed) => (ns, closed),
+            Part::Arc(c, r, s, e, back) => {
+                let (s, e) = if back { (e, s) } else { (s, e) };
+                let at = |a: f64| pt(c.x + r * a.to_radians().cos(), c.y + r * a.to_radians().sin());
+                let mut ns = vec![bn(at(s))];
+                for (c1, c2, q) in crate::geom::arc_to_cubics(c, r, s, e) {
+                    if let Some(l) = ns.last_mut() {
+                        l.o = Some(c1);
+                    }
+                    ns.push(BNode { p: q, i: Some(c2), o: None });
+                }
+                (ns, false)
+            }
+            Part::EArc(c, rx, ry, s, e, back) => {
+                let mut pts = flatten_ellipse_dir(c, rx, ry, s, e);
+                if back {
+                    pts.reverse();
+                }
+                (pts.into_iter().map(bn).collect(), false)
+            }
+        }
+    }
+}
+
+/// 節点の並びを細かい折れ線にする（始まりの点を含む。閉じる辺も曲線なら入れる）。
+fn node_line(ns: &[BNode], closed: bool) -> Vec<P> {
+    let mut out: Vec<P> = ns.first().map(|n| n.p).into_iter().collect();
+    let mut add = |a: &BNode, b: &BNode| {
+        if a.o.is_some() || b.i.is_some() {
+            out.extend(cubic(a.p, a.o.unwrap_or(a.p), b.i.unwrap_or(b.p), b.p));
+        } else {
+            out.push(b.p);
+        }
+    };
+    for w in ns.windows(2) {
+        add(&w[0], &w[1]);
+    }
+    if let (true, [a, .., b]) = (closed, ns) {
+        add(b, a);
+    }
+    out
+}
+
+fn contains(poly: &[P], q: P) -> bool {
+    let mut odd = false;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        if (a.y > q.y) != (b.y > q.y) && q.x < a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
+/// 塗りの輪郭が、自分かほかの輪郭と交わるか（端が触れるだけのものは数えない）。多すぎるときは交わるとみなす。
+fn crosses(lines: &[Vec<P>]) -> bool {
+    let segs: Vec<(P, P)> = lines.iter().flat_map(|l| (0..l.len()).map(|i| (l[i], l[(i + 1) % l.len()]))).collect();
+    if segs.len() > 3000 {
+        return true;
+    }
+    let side = |a: P, b: P, c: P| {
+        let v = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        if v.abs() < 1e-9 { 0.0 } else { v.signum() }
+    };
+    segs.iter().enumerate().any(|(i, &(a, b))| segs[i + 1..].iter().any(|&(c, d)| side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0))
+}
+
+/// `evenodd` の塗りを、同じ見た目になる向き（内側へ 1 段ごとに逆回り）に直す。
+fn evenodd_to_winding(subs: &mut [(Vec<BNode>, bool)], notes: &mut Notes) {
+    let lines: Vec<Vec<P>> = subs.iter().map(|(n, c)| node_line(n, *c)).collect();
+    if crosses(&lines) {
+        notes.add("fill-rule=\"evenodd\" で輪郭が交わる所は、塗りが変わることがあります".into());
+    }
+    for (i, (ns, _)) in subs.iter_mut().enumerate() {
+        let l = &lines[i];
+        let area: f64 = (0..l.len()).map(|k| (l[k], l[(k + 1) % l.len()])).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
+        let depth = lines.iter().enumerate().filter(|(j, o)| *j != i && l.iter().filter(|q| contains(o, **q)).count() * 2 > l.len()).count();
+        if (area > 0.0) != depth.is_multiple_of(2) {
+            ns.reverse();
+            for n in ns {
+                std::mem::swap(&mut n.i, &mut n.o);
+            }
+        }
+    }
+}
+
+/// 塗りのある path で、輪郭どうしの範囲が重なる（穴になるかもしれない）か。
+fn overlapping(subs: &[(Vec<BNode>, bool)]) -> bool {
+    let boxes: Vec<(P, P)> = subs
+        .iter()
+        .map(|(n, c)| {
+            let l = node_line(n, *c);
+            let f = |g: fn(f64, f64) -> f64, init: f64| pt(l.iter().map(|q| q.x).fold(init, g), l.iter().map(|q| q.y).fold(init, g));
+            (f(f64::min, f64::INFINITY), f(f64::max, f64::NEG_INFINITY))
+        })
+        .collect();
+    boxes.iter().enumerate().any(|(i, a)| boxes[i + 1..].iter().any(|b| a.0.x < b.1.x && b.0.x < a.1.x && a.0.y < b.1.y && b.0.y < a.1.y))
+}
+
+fn path_entity(subs: &[(Vec<BNode>, bool)], tf: &Tf) -> Entity {
+    // 変換（回転・傾きも）は、節点と取っ手に掛ければ曲線にもそのまま掛かる
+    let num = |q: P| (r2(q.x), r2(q.y));
+    let paths = subs
+        .iter()
+        .map(|(ns, closed)| {
+            let nodes = ns
+                .iter()
+                .map(|b| {
+                    let (x, y) = num(tf.ap(b.p));
+                    let (ix, iy) = b.i.map(|q| num(tf.ap(q))).unzip();
+                    let (ox, oy) = b.o.map(|q| num(tf.ap(q))).unzip();
+                    crate::recipe::Node { x, y, ix, iy, ox, oy, extra: Default::default() }
+                })
+                .collect();
+            crate::recipe::SubPath { closed: *closed, nodes, extra: Default::default() }
+        })
+        .collect();
+    Entity { kind: "path".into(), paths: Some(paths), ..Default::default() }
+}
+
+/// 横と縦の半径が違う角丸の矩形の輪郭。
+fn round_rect(x: f64, y: f64, w: f64, h: f64, rx: f64, ry: f64) -> Vec<BNode> {
+    // 四分円を 3 次ベジェ曲線で表すときの取っ手の長さ
+    const K: f64 = 0.552_284_749_830_793_6;
+    let (kx, ky) = (rx * (1.0 - K), ry * (1.0 - K));
+    let (r, b) = (x + w, y + h);
+    let all = [
+        BNode { p: pt(x + rx, y), i: Some(pt(x + kx, y)), o: None },
+        BNode { p: pt(r - rx, y), i: None, o: Some(pt(r - kx, y)) },
+        BNode { p: pt(r, y + ry), i: Some(pt(r, y + ky)), o: None },
+        BNode { p: pt(r, b - ry), i: None, o: Some(pt(r, b - ky)) },
+        BNode { p: pt(r - rx, b), i: Some(pt(r - kx, b)), o: None },
+        BNode { p: pt(x + rx, b), i: None, o: Some(pt(x + kx, b)) },
+        BNode { p: pt(x, b - ry), i: Some(pt(x, b - ky)), o: None },
+        BNode { p: pt(x, y + ry), i: None, o: Some(pt(x, y + ky)) },
+    ];
+    // 辺の長さが 0 になった所は 1 つの節点にまとめる
+    let mut out: Vec<BNode> = Vec::new();
+    for pair in all.as_chunks::<2>().0 {
+        if pair[0].p.dist(pair[1].p) < 1e-9 {
+            out.push(BNode { p: pair[0].p, i: pair[0].i, o: pair[1].o });
+        } else {
+            out.extend_from_slice(pair);
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy)]
@@ -529,7 +712,7 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
     for ch in d.chars() {
         if ch.is_ascii_alphabetic() && ch != 'e' && ch != 'E' {
             if let Some((c, s)) = cur.take() {
-                toks.push((c, numbers(&s)));
+                toks.push((c, read_numbers(&s, c == 'a' || c == 'A')));
             }
             cur = Some((ch, String::new()));
         } else if let Some((_, s)) = cur.as_mut() {
@@ -537,12 +720,14 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
         }
     }
     if let Some((c, s)) = cur.take() {
-        toks.push((c, numbers(&s)));
+        toks.push((c, read_numbers(&s, c == 'a' || c == 'A')));
     }
     let mut parts: Vec<Part> = Vec::new();
     let mut pts: Vec<P> = Vec::new();
     // 今の部分が「M + 円弧 1 本」だけかどうか
     let mut lone_arc: Option<(P, f64, f64, f64, f64)> = None;
+    // その円弧が反時計回りか
+    let back = std::cell::Cell::new(false);
     let mut segs = 0usize;
     // 今の部分にある（円の）円弧の数
     let mut arcs = 0usize;
@@ -557,7 +742,7 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
     // 曲線（C/S/Q/T）か、ほかの線につながった円弧があればパスにする
     let flush = |pts: &mut Vec<P>, nodes: &mut Vec<BNode>, parts: &mut Vec<Part>, closed: bool, lone: &mut Option<(P, f64, f64, f64, f64)>, segs: usize, bez: bool| {
         if let (Some((c, rx, ry, s, e)), 1) = (lone.take(), segs) {
-            parts.push(if (rx - ry).abs() <= 1e-9 * rx.max(1.0) { Part::Arc(c, rx, s, e) } else { Part::EArc(c, rx, ry, s, e) });
+            parts.push(if (rx - ry).abs() <= 1e-9 * rx.max(1.0) { Part::Arc(c, rx, s, e, back.get()) } else { Part::EArc(c, rx, ry, s, e, back.get()) });
         } else if bez && nodes.len() >= 2 {
             let mut ns = std::mem::take(nodes);
             // 閉じたとき、最後の節点が始まりと重なれば 1 つにまとめる
@@ -688,6 +873,7 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
                             arcs += 1;
                             if segs == 0 && pts.len() == 1 {
                                 lone_arc = Some((c, r, r, s, e));
+                                back.set(!sweep);
                             }
                             let mut f = flatten_arc(c, r, s, e);
                             if !sweep {
@@ -713,6 +899,7 @@ fn parse_path(d: &str, notes: &mut Notes) -> Vec<Part> {
                                 Some(le) if segs == 0 && pts.len() > 1 && lone_arc.is_none() && start.dist(p) < 1e-12 => {
                                     arcs += 1;
                                     lone_arc = Some(le);
+                                    back.set(!sweep);
                                 }
                                 _ => {
                                     notes.add("傾いた・ほかの線とつながった楕円の円弧は折れ線で近似しました".into());
@@ -771,7 +958,11 @@ fn r2(v: f64) -> Num {
 }
 
 fn attr_f(a: &BTreeMap<String, String>, k: &str) -> f64 {
-    a.get(k).and_then(|s| numbers(s).first().copied()).unwrap_or(0.0)
+    attr_len(a, k, 100.0)
+}
+
+fn attr_len(a: &BTreeMap<String, String>, k: &str, whole: f64) -> f64 {
+    a.get(k).and_then(|s| length(s, whole)).unwrap_or(0.0)
 }
 
 fn valid_id(s: &str) -> bool {
@@ -788,6 +979,8 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
     // 中身を読まない要素の深さ
     let mut skip_depth: Option<usize> = None;
     let mut root: Option<St> = None;
+    // 割合（%）の基準になる、描く範囲の幅・高さ
+    let mut view = pt(0.0, 0.0);
     let mut used: Vec<String> = Vec::new();
     let mut count: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut new_id = |want: Option<&String>, kind: &'static str, used: &mut Vec<String>| -> String {
@@ -826,7 +1019,30 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
             }
             continue;
         }
-        let st = apply_style(&parent_st, &attrs, &mut notes);
+        if tag == "svg" && root.is_none() {
+            view = match attrs.get("viewBox").map(|s| numbers(s)).filter(|v| v.len() == 4) {
+                Some(v) => pt(v[2], v[3]),
+                None => pt(attr_f(&attrs, "width").max(1.0), attr_f(&attrs, "height").max(1.0)),
+            };
+        }
+        let diag = view.x.hypot(view.y) / std::f64::consts::SQRT_2;
+        let st = apply_style(&parent_st, &attrs, diag, &mut notes);
+        if st.gone && root.is_some() {
+            notes.add("非表示の要素は飛ばしました".into());
+            if !empty {
+                stack.push((tag, st, parent_tf));
+                skip_depth = Some(stack.len());
+            }
+            continue;
+        }
+        let len = |k: &str| {
+            let whole = match k {
+                "x" | "x1" | "x2" | "cx" | "rx" | "width" => view.x,
+                "r" => diag,
+                _ => view.y,
+            };
+            attr_len(&attrs, k, whole)
+        };
         let local = match attrs.get("transform").map(|s| parse_transform(s)) {
             Some(Ok(t)) => t,
             Some(Err(e)) => {
@@ -842,12 +1058,8 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
         let mut tf = parent_tf.then(&local);
         match tag.as_str() {
             "svg" if root.is_none() => {
-                let vb = attrs.get("viewBox").map(|s| numbers(s)).filter(|v| v.len() == 4);
-                let (w, h) = match &vb {
-                    Some(v) => (v[2], v[3]),
-                    None => (attr_f(&attrs, "width").max(1.0), attr_f(&attrs, "height").max(1.0)),
-                };
-                if let Some(v) = &vb {
+                let (w, h) = (view.x, view.y);
+                if let Some(v) = attrs.get("viewBox").map(|s| numbers(s)).filter(|v| v.len() == 4) {
                     tf = tf.then(&Tf::translate(-v[0], -v[1]));
                 }
                 recipe.canvas = Canvas { width: r2(w), height: r2(h), padding: Num::lit(0.0), background: None, extra: Default::default() };
@@ -899,30 +1111,41 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
         if root.is_none() {
             continue;
         }
+        if st.hidden && matches!(tag.as_str(), "line" | "rect" | "circle" | "ellipse" | "polyline" | "polygon" | "path") {
+            notes.add("非表示の要素は飛ばしました".into());
+            if !empty {
+                stack.push((tag, st, tf));
+            }
+            continue;
+        }
         let rs = root.clone().unwrap_or_default();
         let mut ents: Vec<Entity> = Vec::new();
         let scale = tf.scale();
         match tag.as_str() {
             "line" => {
-                let a = tf.ap(pt(attr_f(&attrs, "x1"), attr_f(&attrs, "y1")));
-                let b = tf.ap(pt(attr_f(&attrs, "x2"), attr_f(&attrs, "y2")));
+                let a = tf.ap(pt(len("x1"), len("y1")));
+                let b = tf.ap(pt(len("x2"), len("y2")));
                 ents.push(Entity { kind: "line".into(), x1: Some(r2(a.x)), y1: Some(r2(a.y)), x2: Some(r2(b.x)), y2: Some(r2(b.y)), ..Default::default() });
             }
             "rect" => {
-                let (x0, y0) = (attr_f(&attrs, "x"), attr_f(&attrs, "y"));
-                let (w0, h0) = (attr_f(&attrs, "width"), attr_f(&attrs, "height"));
-                let r0 = attrs.get("rx").or(attrs.get("ry")).and_then(|s| numbers(s).first().copied()).unwrap_or(0.0);
-                if attrs.contains_key("rx") && attrs.contains_key("ry") && (attr_f(&attrs, "rx") - attr_f(&attrs, "ry")).abs() > 1e-6 {
-                    notes.add("rect の rx と ry が違うものは rx にそろえました".into());
-                }
-                if let Some((sx, sy)) = tf.axis() {
+                let (x0, y0, w0, h0) = (len("x"), len("y"), len("width"), len("height"));
+                // 片方だけ書けばもう片方も同じ。そのあと、横は幅の半分・縦は高さの半分までに縮む
+                let given = |k: &str| attrs.get(k).filter(|s| !numbers(s).is_empty()).map(|_| len(k));
+                let (rx, ry) = (given("rx").or(given("ry")).unwrap_or(0.0), given("ry").or(given("rx")).unwrap_or(0.0));
+                let (rx, ry) = (rx.clamp(0.0, (w0 / 2.0).max(0.0)), ry.clamp(0.0, (h0 / 2.0).max(0.0)));
+                let r0 = rx;
+                let (kx, ky) = tf.axis().map_or((1.0, 1.0), |(sx, sy)| (sx.abs(), sy.abs()));
+                if rx > 0.0 && ry > 0.0 && (rx * kx - ry * ky).abs() > 1e-6 {
+                    // 角が楕円の角丸
+                    ents.push(path_entity(&[(round_rect(x0, y0, w0, h0, rx, ry), true)], &tf));
+                } else if let Some((sx, sy)) = tf.axis() {
                     let a = tf.ap(pt(x0, y0));
                     let (w, h) = (w0 * sx, h0 * sy);
                     let (x, w) = if w < 0.0 { (a.x + w, -w) } else { (a.x, w) };
                     let (y, h) = if h < 0.0 { (a.y + h, -h) } else { (a.y, h) };
                     let mut e = Entity { kind: "rect".into(), x: Some(r2(x)), y: Some(r2(y)), w: Some(r2(w)), h: Some(r2(h)), ..Default::default() };
-                    if r0 > 0.0 {
-                        e.r = Some(r2(r0 * scale));
+                    if r0 > 0.0 && ry > 0.0 {
+                        e.r = Some(r2(r0 * sx.abs()));
                     }
                     ents.push(e);
                 } else {
@@ -930,20 +1153,19 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
                     let corners = [pt(x0, y0), pt(x0 + w0, y0), pt(x0 + w0, y0 + h0), pt(x0, y0 + h0)];
                     let pts: Vec<P> = corners.iter().map(|q| tf.ap(*q)).collect();
                     let mut e = poly(&pts, true);
-                    if r0 > 0.0 {
+                    if r0 > 0.0 && ry > 0.0 {
                         e.round = Some(r2(r0 * scale));
                     }
                     ents.push(e);
                 }
             }
             "circle" | "ellipse" => {
-                let c0 = pt(attr_f(&attrs, "cx"), attr_f(&attrs, "cy"));
+                let c0 = pt(len("cx"), len("cy"));
                 let c = tf.ap(c0);
                 let (rx0, ry0) = if tag == "circle" {
-                    let r = attr_f(&attrs, "r");
-                    (r, r)
+                    (len("r"), len("r"))
                 } else {
-                    (attr_f(&attrs, "rx"), attr_f(&attrs, "ry"))
+                    (len("rx"), len("ry"))
                 };
                 let circle = |r: f64| Entity { kind: "circle".into(), cx: Some(r2(c.x)), cy: Some(r2(c.y)), r: Some(r2(r)), ..Default::default() };
                 let ellipse = |rx: f64, ry: f64| Entity { kind: "ellipse".into(), cx: Some(r2(c.x)), cy: Some(r2(c.y)), rx: Some(r2(rx)), ry: Some(r2(ry)), ..Default::default() };
@@ -978,27 +1200,28 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
                 }
             }
             "path" => {
-                for part in parse_path(attrs.get("d").map(String::as_str).unwrap_or(""), &mut notes) {
+                let d = attrs.get("d").map(String::as_str).unwrap_or("");
+                let filled = st.fill.as_deref() != Some("none");
+                let mut parts = parse_path(d, &mut notes);
+                if filled && (parts.len() > 1 || st.evenodd) {
+                    // 穴のある塗り: 輪郭を 1 つのパスにまとめる（別々の図形にすると、穴が塗られる）
+                    let mut subs: Vec<(Vec<BNode>, bool)> = parse_path(d, &mut Notes::default()).into_iter().map(Part::into_nodes).collect();
+                    if st.evenodd {
+                        evenodd_to_winding(&mut subs, &mut notes);
+                    }
+                    if subs.len() > 1 && overlapping(&subs) {
+                        ents.push(path_entity(&subs, &tf));
+                        parts.clear();
+                    }
+                }
+                for part in parts {
                     match part {
                         Part::Poly(pts, closed) => {
                             let pts: Vec<P> = pts.iter().map(|p| tf.ap(*p)).collect();
                             ents.push(poly(&pts, closed));
                         }
-                        Part::Bez(ns, closed) => {
-                            // 変換（回転・傾きも）は、節点と取っ手に掛ければ曲線にもそのまま掛かる
-                            let num = |q: P| (r2(q.x), r2(q.y));
-                            let nodes = ns
-                                .iter()
-                                .map(|b| {
-                                    let (x, y) = num(tf.ap(b.p));
-                                    let (ix, iy) = b.i.map(|q| num(tf.ap(q))).unzip();
-                                    let (ox, oy) = b.o.map(|q| num(tf.ap(q))).unzip();
-                                    crate::recipe::Node { x, y, ix, iy, ox, oy, extra: Default::default() }
-                                })
-                                .collect();
-                            ents.push(Entity { kind: "path".into(), paths: Some(vec![crate::recipe::SubPath { closed, nodes, extra: Default::default() }]), ..Default::default() });
-                        }
-                        Part::Arc(c0, r0, s0, e0) if tf_uniform_ortho(&tf) => {
+                        Part::Bez(ns, closed) => ents.push(path_entity(&[(ns, closed)], &tf)),
+                        Part::Arc(c0, r0, s0, e0, _) if tf_uniform_ortho(&tf) => {
                             // 回転・反転・一様な拡大: 端の点を写して角度を取り直す（反転なら向きが逆になるので入れ替える）
                             let c = tf.ap(c0);
                             let r = r0 * tf.a.hypot(tf.b);
@@ -1031,7 +1254,7 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
                                 });
                             }
                         }
-                        Part::EArc(c0, rx0, ry0, s0, e0) if tf.b.abs() < 1e-12 && tf.c.abs() < 1e-12 && tf.a > 0.0 && tf.d > 0.0 => {
+                        Part::EArc(c0, rx0, ry0, s0, e0, _) if tf.b.abs() < 1e-12 && tf.c.abs() < 1e-12 && tf.a > 0.0 && tf.d > 0.0 => {
                             // 縦横の拡大と移動だけ: 中心から見た向きは、縦横の比の分だけ変わる
                             let ang = |deg: f64| {
                                 let (sn, co) = deg.to_radians().sin_cos();
@@ -1057,12 +1280,12 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
                                 ..Default::default()
                             });
                         }
-                        Part::EArc(c, rx, ry, s, e) => {
+                        Part::EArc(c, rx, ry, s, e, _) => {
                             let pts: Vec<P> = flatten_ellipse_dir(c, rx, ry, s, e).iter().map(|p| tf.ap(*p)).collect();
                             notes.add("傾きのある変換の付いた楕円の円弧は折れ線で近似しました".into());
                             ents.push(poly(&pts, false));
                         }
-                        Part::Arc(c, r, s, e) => {
+                        Part::Arc(c, r, s, e, _) => {
                             let pts: Vec<P> = flatten_arc(c, r, s, e).iter().map(|p| tf.ap(*p)).collect();
                             notes.add("縦横の比が違う・傾きのある変換の付いた円弧は折れ線で近似しました".into());
                             ents.push(poly(&pts, false));

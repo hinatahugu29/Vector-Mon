@@ -602,8 +602,9 @@ pub fn trim_polyline(pts: &[P], from: f64, to: f64) -> Vec<P> {
 /// 円弧の向きを `start <= end`、幅 360 以下にそろえる。
 pub fn normalized_sweep(start: f64, end: f64) -> (f64, f64) {
     let mut e = end;
-    while e < start {
-        e += 360.0;
+    if e < start {
+        // 1 周ずつ足すと、桁外れの角度で終わらない（足しても値が変わらない）
+        e = start + (end - start).rem_euclid(360.0);
     }
     if e - start > 360.0 {
         e = start + 360.0;

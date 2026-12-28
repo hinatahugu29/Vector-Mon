@@ -215,3 +215,62 @@ fn exported_samples_keep_their_opacity() {
         assert_eq!(ops(&ev), ops(&back), "{name}");
     }
 }
+
+/// 24×24 の SVG を読んで 1 倍で描き、点 (x, y) が塗られているかと、注意を返す。
+fn painted(body: &str, points: &[(u32, u32)]) -> (Vec<bool>, Vec<String>) {
+    let im = from_svg(&format!(r#"<svg viewBox="0 0 24 24">{body}</svg>"#), "t").unwrap();
+    let ev = evaluate(&im.recipe);
+    assert_eq!(ev.error_count(), 0, "{:?}", ev.diagnostics);
+    let px = render_icon(&ev, 24, &RenderOptions::from_eval(&ev, [0, 0, 0, 255])).unwrap();
+    (points.iter().map(|(x, y)| px.pixel(*x, *y).unwrap().alpha() > 128).collect(), im.notes)
+}
+
+#[test]
+fn compact_arc_flags() {
+    // 旗の後ろに空白のない書き方（SVGO など）は、空白のある書き方と同じ形になる
+    let read = |d: &str| from_svg(&format!(r#"<svg viewBox="0 0 24 24"><path d="{d}"/></svg>"#), "t").unwrap().recipe.entities;
+    assert_eq!(read("M12 22a10 10 0 100-20 10 10 0 000 20z"), read("M12 22a10 10 0 1 0 0 -20 10 10 0 0 0 0 20z"));
+    assert_eq!(read("M4 12A8 8 0 0120 12"), read("M4 12A8 8 0 0 1 20 12"));
+    assert_eq!(read("M4 12a8 8 0 01.5-3l2 2"), read("M4 12a8 8 0 0 1 .5 -3l2 2"));
+}
+
+#[test]
+fn filled_holes_stay_holes() {
+    let at = [(4, 4), (12, 12)];
+    let ring = |d: &str, a: &str| painted(&format!(r#"<path {a} d="{d}"/>"#), &at);
+    // 逆回りの内側は穴、同じ向きなら塗られる（nonzero）
+    assert_eq!(ring("M2 2h20v20H2zM6 6v12h12V6z", "").0, [true, false]);
+    assert_eq!(ring("M2 2h20v20H2zM6 6h12v12H6z", "").0, [true, true]);
+    // evenodd は、向きに関わらず穴。内側の内側はまた塗る
+    assert_eq!(ring("M2 2h20v20H2zM6 6h12v12H6z", r#"fill-rule="evenodd""#), (vec![true, false], vec![]));
+    assert_eq!(ring("M2 2h20v20H2zM6 6h12v12H6zM10 10h4v4h-4z", r#"fill-rule="evenodd""#).0, [true, true]);
+    // 円弧だけの穴
+    assert_eq!(ring("M2 2h20v20H2zM18 12a6 6 0 1 0-12 0 6 6 0 1 0 12 0", "").0, [true, false]);
+    // 輪郭が交わる evenodd は、同じにできないかもしれないと知らせる
+    assert_eq!(ring("M2 2h12v12H2zM8 8h12v12H8z", r#"fill-rule="evenodd""#).1.len(), 1);
+    // 離れた形は、今までどおり別々の図形
+    let im = from_svg(r#"<svg viewBox="0 0 24 24"><path d="M2 2h4v4H2zM10 2h4v4h-4z"/></svg>"#, "t").unwrap();
+    assert_eq!(im.recipe.entities.len(), 2);
+}
+
+#[test]
+fn hidden_percent_dash_and_big_radius() {
+    let line = |a: &str| painted(&format!(r#"<g stroke="black" stroke-width="4"><path d="M2 12h20" {a}/></g>"#), &[(12, 12)]);
+    assert_eq!(line("").0, [true]);
+    for a in [r#"display="none""#, r#"visibility="hidden""#, r#"style="display: none""#] {
+        let (px, notes) = line(a);
+        assert!(px == [false] && notes[0].contains("非表示"), "{a}: {notes:?}");
+    }
+    // visibility は子で戻せるが、display は戻せない
+    let child = |g: &str, c: &str| painted(&format!(r#"<g {g}><rect width="24" height="24" {c}/></g>"#), &[(12, 12)]).0[0];
+    assert!(child(r#"visibility="hidden""#, r#"visibility="visible""#));
+    assert!(!child(r#"display="none""#, r#"display="inline""#));
+    assert!(line(r#"stroke-dasharray="4 3""#).1[0].contains("破線"));
+    assert!(line(r#"stroke-dasharray="none""#).1.is_empty());
+    // 割合は viewBox に対して
+    assert_eq!(painted(r#"<circle cx="50%" cy="25%" r="10%"/>"#, &[(12, 6), (12, 12)]).0, [true, false]);
+    // 大きすぎる rx は幅の半分・高さの半分まで（横と縦が違えば楕円の角）
+    let im = from_svg(r#"<svg viewBox="0 0 24 24"><rect x="4" y="4" width="8" height="8" rx="99"/></svg>"#, "t").unwrap();
+    assert_eq!(lit(&im.recipe.entities[0].r), 4.0);
+    assert_eq!(painted(r#"<rect x="2" y="8" width="20" height="8" rx="99"/>"#, &[(12, 12), (3, 9)]).0, [true, false]);
+}

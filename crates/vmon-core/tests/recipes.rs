@@ -542,11 +542,11 @@ fn deep_references_and_huge_widths_are_errors_not_crashes() {
     let ev = vmon_core::evaluate(&chain(3000));
     assert!(ev.diagnostics.iter().any(|d| d.message.contains("参照が深すぎます")));
     let mut r = chain(2);
-    r.style.stroke_width = Some(vmon_core::recipe::Num::lit(1e12));
+    r.style.stroke_width = Some(vmon_core::recipe::Num::lit(1e5));
     assert!(vmon_core::evaluate(&r).diagnostics.iter().any(|d| d.message.contains("stroke_width は")));
     // 引き算のすき間も同じ
     let mut r = chain(2);
-    r.modifiers = vec![serde_json::from_str(r#"{ "type": "subtract", "entities": ["c0"], "cutters": ["c1"], "gap": 1e12 }"#).unwrap()];
+    r.modifiers = vec![serde_json::from_str(r#"{ "type": "subtract", "entities": ["c0"], "cutters": ["c1"], "gap": 1e5 }"#).unwrap()];
     assert!(vmon_core::evaluate(&r).diagnostics.iter().any(|d| d.message.contains("gap は")));
 }
 
@@ -583,4 +583,27 @@ fn removing_shapes_cleans_up_modifiers() {
     let mut r = base.clone();
     r.entities.push(r.entities[2].clone());
     assert_eq!(r.remove_entities(&[3]).modifiers, 0);
+}
+
+#[test]
+fn huge_numbers_are_errors_and_do_not_hang() {
+    let eval = |canvas: &str, e: &str, m: &str| {
+        let r = vmon_core::recipe::Recipe::from_json_str(&format!(
+            r#"{{ "format": "vector-mon/recipe", "version": 1, "canvas": {{ "width": {canvas}, "height": 24 }}, "style": {{ "stroke": "currentColor", "stroke_width": 2 }}, "entities": [{e}], "modifiers": [{m}] }}"#
+        ))
+        .unwrap();
+        vmon_core::evaluate(&r)
+    };
+    for kind in [r#""type": "arc", "r": 5"#, r#""type": "ellipse", "rx": 5, "ry": 3"#] {
+        for (s, e) in [("1e15", "90"), ("0", "-1e300")] {
+            let ev = eval("24", &format!(r#"{{ "id": "a", {kind}, "cx": 12, "cy": 12, "start": {s}, "end": {e} }}"#), "");
+            assert!(ev.diagnostics.iter().any(|d| d.message.contains("値が大きすぎます")), "{kind}");
+        }
+    }
+    let circle = r#"{ "id": "a", "type": "circle", "cx": 12, "cy": 12, "r": "$width / 2 - 2" }"#;
+    assert!(eval("1e15", circle, "").error_count() > 0);
+    assert!(eval("24", circle, r#"{ "type": "linear_array", "entities": ["a"], "count": 4, "dx": 1e300 }"#).error_count() > 0);
+    // 普通の範囲の大きい角度は、今までどおり
+    let ev = eval("24", r#"{ "id": "a", "type": "arc", "r": 5, "cx": 12, "cy": 12, "start": 3690, "end": 90 }"#, "");
+    assert_eq!(ev.error_count(), 0);
 }

@@ -258,6 +258,8 @@ pub const BUILTINS: &[(&str, &str)] = &[
 const MAX_DEPTH: usize = 100;
 /// 複製を含む描画要素の上限（1 つの図形を 360 個並べるのは余裕、配列の重ねすぎは止める）。
 const MAX_SCENE: usize = 2000;
+/// 式と数値の上限。桁外れの値は、計算や描画が終わらなかったり落ちたりする。
+const MAX_VALUE: f64 = 1_000_000.0;
 /// 線幅の上限（キャンバスの上限 4096 より十分大きい値。桁外れの太さは描画が止まる）。
 const MAX_WIDTH: f64 = 10_000.0;
 
@@ -311,7 +313,10 @@ impl<'r> Ctx<'r> {
         self.depth += 1;
         let r = self.eval_num_inner(num, allow_refs);
         self.depth -= 1;
-        r
+        match r {
+            Ok(v) if v.abs() > MAX_VALUE => Err(format!("値が大きすぎます（-{MAX_VALUE}〜{MAX_VALUE} にしてください）")),
+            r => r,
+        }
     }
 
     fn eval_num_inner(&mut self, num: &Num, allow_refs: bool) -> Result<f64, String> {
