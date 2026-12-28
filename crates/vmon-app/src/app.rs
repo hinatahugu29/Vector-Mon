@@ -94,6 +94,9 @@ pub struct VectorMonApp {
     edit_key: Option<String>,
     pub path: Option<PathBuf>,
     pub dirty: bool,
+    /// 開いたとき・保存したときの内容。編集や「元に戻す」でこれと同じになったら、未保存の印を消す。
+    /// None はまだどこにもない内容（SVG の読み込みなど。保存するまで印を消さない）。セットの分は `SetState` が持つ。
+    pub(crate) saved: Option<Recipe>,
     pub selected: Option<usize>,
     /// Ctrl+クリックで選んだ 2 つ目の図形（関係を付ける相手）。
     pub selected2: Option<usize>,
@@ -181,6 +184,7 @@ impl VectorMonApp {
     pub fn with_state(settings: Settings, recipe: Recipe) -> Self {
         let ev = evaluate(&recipe);
         Self {
+            saved: Some(recipe.clone()),
             recipe,
             ev,
             rev: 1,
@@ -258,10 +262,19 @@ impl VectorMonApp {
             self.history.push(before);
         }
         self.edit_key = key.map(str::to_string);
-        self.dirty = true;
         self.autosave_due = Some(Instant::now() + Duration::from_secs(2));
         self.reevaluate();
+        self.refresh_dirty();
         true
+    }
+
+    /// 未保存の印を、保存済みの内容と比べて付け直す（`reevaluate` でセットへ書き分けたあとに呼ぶ）。
+    fn refresh_dirty(&mut self) {
+        self.dirty = match &self.set {
+            // どのアイコンのものでもない図形は書く先がないので、いつも未保存とする
+            Some(st) => st.current.is_none_or(|c| st.icon_dirty[c] || st.set_dirty),
+            None => self.saved.as_ref() != Some(&self.recipe),
+        };
     }
 
     /// レシピ以外（セットのバリエーションなど）を変えたとき: 少し待って自動保存する。
@@ -299,9 +312,9 @@ impl VectorMonApp {
     fn after_history(&mut self) {
         self.edit_key = None;
         self.canvas.drag = None;
-        self.dirty = true;
         self.autosave_due = Some(Instant::now() + Duration::from_secs(2));
         self.reevaluate();
+        self.refresh_dirty();
     }
 
     pub fn solve_now(&mut self, pinned: &[(usize, String)]) {

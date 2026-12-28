@@ -48,6 +48,9 @@ pub struct SetState {
     pub current: Option<usize>,
     pub icon_dirty: Vec<bool>,
     pub set_dirty: bool,
+    /// 開いたとき・保存したときの内容（元に戻して同じになったら、未保存の印を消す）。
+    saved_set: IconSet,
+    saved_icons: Vec<Option<Recipe>>,
     thumbs: Vec<Option<Thumb>>,
     pub thumb_px: u32,
     pub export: ExportOptions,
@@ -81,6 +84,8 @@ impl VectorMonApp {
                 let n = icons.len();
                 let mut st = SetState {
                     path: path.clone(),
+                    saved_set: set.clone(),
+                    saved_icons: icons.iter().map(|i| i.recipe.clone().ok()).collect(),
                     set,
                     icons,
                     current: None,
@@ -173,16 +178,15 @@ impl VectorMonApp {
         let (raw, shared, colors) = st.set.split(&self.recipe, orig);
         if colors != st.set.colors {
             st.set.colors = colors;
-            st.set_dirty = true;
         }
         if &raw != orig {
             st.icons[c].recipe = Ok(raw);
-            st.icon_dirty[c] = true;
         }
         if shared != st.set.parameters {
             st.set.parameters = shared;
-            st.set_dirty = true;
         }
+        st.icon_dirty[c] = st.icons[c].recipe.as_ref().ok() != st.saved_icons[c].as_ref();
+        st.set_dirty = st.set != st.saved_set;
     }
 
     pub fn close_set(&mut self) {
@@ -320,6 +324,7 @@ impl VectorMonApp {
                 match write_atomic(&st.icons[i].path, r.to_json_pretty().as_bytes()) {
                     Ok(()) => {
                         st.icon_dirty[i] = false;
+                        st.saved_icons[i] = Some(r.clone());
                         n += 1;
                     }
                     Err(e) => errs.push(format!("{}: {e}", st.icons[i].path.display())),
@@ -330,6 +335,7 @@ impl VectorMonApp {
             match write_atomic(&st.path, st.set.to_json_pretty().as_bytes()) {
                 Ok(()) => {
                     st.set_dirty = false;
+                    st.saved_set = st.set.clone();
                     n += 1;
                 }
                 Err(e) => errs.push(format!("{}: {e}", st.path.display())),
@@ -404,6 +410,7 @@ impl VectorMonApp {
         let ok = recipe.is_ok();
         let st = self.set.as_mut().unwrap();
         st.set.icons.push(rel.clone());
+        st.saved_icons.push(recipe.clone().ok());
         st.icons.push(SetIcon { rel: rel.clone(), path: p, recipe });
         st.set_dirty = true;
         st.reset_lists();
@@ -429,6 +436,7 @@ impl VectorMonApp {
         let rel = st.set.icons.remove(c);
         st.icons.remove(c);
         st.icon_dirty.remove(c);
+        st.saved_icons.remove(c);
         st.set_dirty = true;
         st.current = None;
         st.reset_lists();

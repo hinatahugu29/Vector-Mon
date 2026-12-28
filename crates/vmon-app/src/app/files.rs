@@ -50,6 +50,7 @@ impl VectorMonApp {
     /// 前のレシピへ「元に戻す」で戻れると、保存先だけが新しいファイルのままになり、上書きしてしまう。
     /// 開いたままの窓に残った前のレシピも、同じ理由で持ち越さない。
     pub fn load_recipe_fresh(&mut self, r: Recipe, path: Option<PathBuf>) {
+        self.saved = Some(r.clone());
         self.recipe = r;
         self.history = History::default();
         self.edit_key = None;
@@ -83,6 +84,7 @@ impl VectorMonApp {
                 let n = im.recipe.entities.len();
                 self.load_recipe_fresh(im.recipe, None);
                 self.dirty = true;
+                self.saved = None;
                 self.settings.add_recent(&p);
                 let errs = self.ev.error_count();
                 self.set_status(
@@ -201,6 +203,7 @@ impl VectorMonApp {
         match write_atomic(&path, self.recipe.to_json_pretty().as_bytes()) {
             Ok(()) => {
                 self.dirty = false;
+                self.saved = Some(self.recipe.clone());
                 self.set_status(true, format!("{} に保存しました", path.display()));
                 self.settings.add_recent(&path);
                 self.path = Some(path);
@@ -618,6 +621,8 @@ impl VectorMonApp {
         self.path = s.path;
         self.dirty = s.dirty;
         if s.dirty {
+            // 戻した内容はまだ保存していない。比べる相手はファイルの内容
+            self.saved = self.path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| Recipe::from_json_str(&t).ok());
             self.set_status(true, "前回の保存していない変更を戻しました（保存するまでファイルは前のままです）");
         }
     }
@@ -694,6 +699,88 @@ mod tests {
         a.go_now(Leave::Open(d.join("none.json")));
         a.go_now(Leave::OpenSet(d.join("none.json")));
         assert_eq!((radius(&a), a.path.clone(), a.dirty), (6.0, Some(pb), true));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn going_back_to_the_saved_content_clears_the_unsaved_mark() {
+        let d = temp("mark");
+        let pa = icon(&d, "a.json", 3.0);
+        let mut a = app();
+        a.open_path(pa.clone());
+        set_radius(&mut a, 5.0);
+        assert!(a.dirty);
+        a.undo();
+        assert!(!a.dirty, "元に戻したら、ファイルと同じ");
+        a.redo();
+        assert!(a.dirty);
+        // 保存したあとは、保存した内容が基準になる
+        a.save(false);
+        a.undo();
+        assert!(a.dirty, "保存する前の内容はファイルと違う");
+        a.redo();
+        assert!(!a.dirty);
+        // 落ちたあとに戻した内容は、ファイルと同じになるまで未保存
+        set_radius(&mut a, 6.0);
+        let mut b = app();
+        b.start(Some(a.session()), None);
+        assert!(b.dirty);
+        set_radius(&mut b, 7.0);
+        b.undo();
+        assert!(b.dirty, "戻した時点の内容は、まだ保存していない");
+        set_radius(&mut b, 5.0);
+        assert!(!b.dirty);
+        // 一度も保存していない内容は、戻しても未保存のまま
+        a.go_now(Leave::New);
+        a.saved = None;
+        a.dirty = true;
+        a.edit(None, |r| r.name = "x".into());
+        a.undo();
+        assert!(a.dirty);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn unsaved_marks_in_a_set_follow_undo() {
+        let d = temp("mark-set");
+        let mut a = app();
+        a.edit(None, |r| {
+            r.parameters = serde_json::from_str(r#"{ "stroke_width": 2 }"#).unwrap();
+            r.style.stroke_width = Some(Num::Expr("$stroke_width".into()));
+        });
+        std::fs::write(d.join("a.json"), a.recipe.to_json_pretty()).unwrap();
+        let mut a = app();
+        a.open_path(d.join("a.json"));
+        a.create_set(d.join("set.json"));
+        assert!(a.set.is_some() && !a.has_unsaved());
+        let set_width = |a: &mut VectorMonApp, v: f64| {
+            a.edit(None, |r| r.parameters.get_mut("stroke_width").unwrap().value = Num::lit(v));
+        };
+        // アイコンだけの変更
+        set_radius(&mut a, 5.0);
+        assert!(a.dirty && a.set.as_ref().unwrap().icon_dirty[0]);
+        a.undo();
+        assert!(!a.has_unsaved());
+        // 共通の値の変更
+        set_width(&mut a, 3.0);
+        assert!(a.dirty && a.set.as_ref().unwrap().set_dirty);
+        a.undo();
+        assert!(!a.has_unsaved());
+        // 保存したあとに戻すと未保存になり、保存するとファイルも戻る
+        set_radius(&mut a, 5.0);
+        set_width(&mut a, 3.0);
+        a.save(false);
+        assert!(!a.has_unsaved());
+        a.undo();
+        a.undo();
+        assert!(a.dirty && a.set.as_ref().unwrap().set_dirty && a.set.as_ref().unwrap().icon_dirty[0]);
+        a.save(false);
+        assert_eq!(file(&d.join("a.json")).entities[0].r, Some(Num::lit(0.8)));
+        // Undo の対象外の変更（セットの名前）は、図形を戻しても未保存のまま
+        a.rename_set("別の名前");
+        set_radius(&mut a, 5.0);
+        a.undo();
+        assert!(a.dirty && a.has_unsaved());
         std::fs::remove_dir_all(&d).unwrap();
     }
 
