@@ -1,5 +1,6 @@
 //! 設定と自動保存（`%APPDATA%\Vector-Mon\`）。Grid-Mon と同じく、破損ファイルは退避してから既定値で起動する。
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -137,6 +138,15 @@ pub struct Session {
     pub recipe: Recipe,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set: Option<SetSession>,
+    /// 未保存の変更があるファイルを、最後に読み書きしたときの中身の印（`stamp`）。外で変わったかを見分ける。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seen: BTreeMap<PathBuf, u64>,
+}
+
+/// ファイルの中身の印（FNV-1a）。読めなければ None。
+pub fn stamp(path: &std::path::Path) -> Option<u64> {
+    let data = std::fs::read(path).ok()?;
+    Some(data.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,6 +155,9 @@ pub struct SetSession {
     /// セットのファイルに未保存の変更があればその中身。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set: Option<vmon_core::set::IconSet>,
+    /// 未保存の変更がないときのセットの中身。ファイルが消えたり壊れたりしていても、アイコンの変更を戻せるようにする。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<vmon_core::set::IconSet>,
     /// 未保存の変更があるアイコン（レシピのファイルと中身）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub icons: Vec<(PathBuf, Recipe)>,
@@ -166,7 +179,7 @@ pub fn load_session() -> Option<Session> {
         return Some(s);
     }
     match Recipe::from_json_str(&text) {
-        Ok(recipe) => Some(Session { path: None, dirty: false, recipe, set: None }),
+        Ok(recipe) => Some(Session { path: None, dirty: false, recipe, set: None, seen: BTreeMap::new() }),
         Err(_) => {
             backup_corrupt(&path);
             None

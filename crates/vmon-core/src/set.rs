@@ -89,7 +89,7 @@ impl Default for IconSet {
 
 impl IconSet {
     pub fn from_json_str(s: &str) -> Result<Self, String> {
-        let set: IconSet = serde_json::from_str(s).map_err(|e| format!("セットの JSON を読めません: {e}"))?;
+        let set: IconSet = serde_json::from_str(s.trim_start_matches('\u{feff}')).map_err(|e| format!("セットの JSON を読めません: {e}"))?;
         if set.format != SET_FORMAT {
             return Err(format!("format が「{SET_FORMAT}」ではありません（「{}」）", set.format));
         }
@@ -135,6 +135,20 @@ impl IconSet {
     pub fn icon_path(&self, set_path: &Path, i: usize) -> Option<PathBuf> {
         let rel = self.icons.get(i)?;
         Some(set_path.parent().unwrap_or(Path::new(".")).join(rel))
+    }
+
+    /// 同じファイルを指すアイコンを 1 つにまとめる（先のものを残す）。まとめた数を返す。
+    ///
+    /// 2 つ並んだまま編集すると、保存のときに片方の変更がもう片方で消える。
+    pub fn dedup_icons(&mut self, set_path: &Path) -> usize {
+        let dir = set_path.parent().unwrap_or(Path::new("."));
+        let mut seen = std::collections::HashSet::new();
+        let n = self.icons.len();
+        self.icons.retain(|rel| {
+            let p = relative_path(dir, &dir.join(rel));
+            seen.insert(if cfg!(windows) { p.to_lowercase() } else { p })
+        });
+        n - self.icons.len()
     }
 
     /// セットの中で評価するためのレシピ（共通パラメータとキャンバスの大きさを当てたもの）。
@@ -206,7 +220,13 @@ impl SetIcon {
 pub fn load_set(path: &Path) -> Result<(IconSet, Vec<SetIcon>), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{} を読めません: {e}", path.display()))?;
     let set = IconSet::from_json_str(&text)?;
-    let icons = (0..set.icons.len())
+    let icons = load_icons(&set, path);
+    Ok((set, icons))
+}
+
+/// セットに並んだレシピを読む（読めないレシピはエラーとして持つ）。
+pub fn load_icons(set: &IconSet, path: &Path) -> Vec<SetIcon> {
+    (0..set.icons.len())
         .map(|i| {
             let p = set.icon_path(path, i).unwrap();
             let recipe = std::fs::read_to_string(&p)
@@ -214,8 +234,7 @@ pub fn load_set(path: &Path) -> Result<(IconSet, Vec<SetIcon>), String> {
                 .and_then(|t| Recipe::from_json_str(&t));
             SetIcon { rel: set.icons[i].clone(), path: p, recipe }
         })
-        .collect();
-    Ok((set, icons))
+        .collect()
 }
 
 /// 一括書き出しの結果（書いたファイルと、失敗したアイコン）。
@@ -272,6 +291,10 @@ pub fn export_set(set: &IconSet, icons: &[SetIcon], dir: &Path, opts: &ExportOpt
     let editions = set.editions(opts.variants);
     // 「gear-thin」というアイコンと gear の thin のように、名前がぶつかったら上書きせずに知らせる
     let mut names = std::collections::HashSet::new();
+    // gear の輪郭と「gear-outline」というアイコンのように、ファイル名だけがぶつかることもある
+    let mut files = std::collections::HashSet::new();
+    const SAME_FILE: &str = "ほかのアイコンのファイルと同じ名前になるので書き出しませんでした。アイコンの名前を変えてください";
+    let mut ids: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for (icon, (suffix, set)) in icons.iter().flat_map(|i| editions.iter().map(move |e| (i, e))) {
         let name = icon.stem() + suffix;
         let recipe = match &icon.recipe {
@@ -295,6 +318,10 @@ pub fn export_set(set: &IconSet, icons: &[SetIcon], dir: &Path, opts: &ExportOpt
             rep.warnings.push((name.clone(), format!("エラー {errs}・満たしていない拘束 {bad}")));
         }
         let mut write = |file: String, bytes: &[u8]| {
+            if !files.insert(file.to_lowercase()) {
+                rep.failed.push((name.clone(), format!("{file} は、{SAME_FILE}")));
+                return;
+            }
             let p = dir.join(file);
             match crate::write_atomic(&p, bytes) {
                 Ok(()) => rep.written.push(p),
@@ -321,10 +348,20 @@ pub fn export_set(set: &IconSet, icons: &[SetIcon], dir: &Path, opts: &ExportOpt
             rep.failed.push((name.clone(), e));
         }
         if opts.sprite || opts.sheet || opts.types {
-            symbols.push((name.clone(), crate::svg::to_symbol(&ev, &recipe.name, &symbol_id(&name)), ev.width, ev.height));
+            let id = symbol_id(&name);
+            if let Some(other) = ids.get(&id) {
+                rep.failed.push((name.clone(), format!("スプライトの中の名前「{id}」が {other} と同じになるので、スプライト・一覧ページ・型定義には入れませんでした。アイコンの名前を変えてください")));
+                continue;
+            }
+            symbols.push((name.clone(), crate::svg::to_symbol(&ev, &recipe.name, &id), ev.width, ev.height));
+            ids.insert(id, name);
         }
     }
     let mut write_file = |file: &str, bytes: &[u8]| {
+        if !files.insert(file.to_string()) {
+            rep.failed.push((file.to_string(), SAME_FILE.into()));
+            return;
+        }
         let p = dir.join(file);
         match crate::write_atomic(&p, bytes) {
             Ok(()) => rep.written.push(p),
@@ -354,10 +391,11 @@ fn types_dts(ids: impl Iterator<Item = String>) -> String {
     format!("// Vector-Mon が書き出したファイルです（手で直しても、次の書き出しで上書きされます）。\n// 名前は sprite.svg の id と同じです: <use href=\"sprite.svg#名前\"/>\nexport type IconName ={union};\n")
 }
 
-/// スプライトの id（英数字・`-`・`_` 以外は `-`）。
+/// スプライトの id。英数字・`-`・`_` と日本語などの文字はそのまま、空白と記号は `-` にする。
 pub fn symbol_id(name: &str) -> String {
-    let s: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
-    if s.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) { s } else { format!("i-{s}") }
+    let wide = |c: char| !c.is_ascii() && !c.is_whitespace() && !c.is_control();
+    let s: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || wide(c) { c } else { '-' }).collect();
+    if s.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || wide(c)) { s } else { format!("i-{s}") }
 }
 
 fn html_escape(s: &str) -> String {

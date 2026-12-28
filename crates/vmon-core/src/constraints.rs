@@ -289,7 +289,14 @@ pub fn residuals(c: &Constraint, ctx: &mut Ctx) -> Result<Vec<f64>, String> {
                 let (l1, l2) = line(ctx, b_ref)?;
                 Ok(vec![line_distance(l1, l2, a)])
             } else {
-                let (cc, r) = circle(ctx, b_ref)?;
+                let (cc, r) = circle(ctx, b_ref).map_err(|e| {
+                    // 参照先がないときは、その知らせのまま
+                    if e.contains("円・円弧ではありません") {
+                        format!("「{b_ref}」には点を乗せられません（b に使えるのは line、折れ線・多角形の辺 id.s0、円・円弧だけです。矩形の辺などに合わせるときは \"@id.left\" のような式で書いてください）")
+                    } else {
+                        e
+                    }
+                })?;
                 Ok(vec![a.dist(cc) - r])
             }
         }

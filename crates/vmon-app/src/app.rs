@@ -148,6 +148,10 @@ pub struct VectorMonApp {
     pub pixel_size: u32,
     /// AI への修正依頼のウィンドウ（開いているか、依頼の文）。
     pub ai_window: (bool, String),
+    /// ファイルを最後に読み書きしたときの中身の印。保存の前に、外で変わっていないかを確かめる。
+    pub(crate) seen: std::collections::BTreeMap<PathBuf, u64>,
+    /// 保存しようとしたファイルが外で変わっていたときの確認（開いているときだけ Some）。
+    pub(crate) conflict: Option<files::Conflict>,
     /// 「文字をパスにする」のウィンドウ（開いているときだけ Some）。
     pub text_window: Option<TextWindow>,
     pub new_color_name: String,
@@ -210,6 +214,8 @@ impl VectorMonApp {
             autosaved_dirty: false,
             close_dialog: false,
             leave: None,
+            seen: std::collections::BTreeMap::new(),
+            conflict: None,
             keys_open: false,
             allow_close: false,
             last_title: String::new(),
@@ -591,6 +597,7 @@ impl eframe::App for VectorMonApp {
         self.flush_autosave(false);
         self.close_window(&ctx);
         self.leave_window(&ctx);
+        self.conflict_window(&ctx);
         self.dropped_files(&ctx);
         self.update_title(&ctx);
         // ドラッグ中・ホイールを回している間（0.6 秒）は 1 回の Undo にまとめる

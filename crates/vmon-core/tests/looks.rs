@@ -152,3 +152,20 @@ fn too_many_items_skip_pairs_and_finish_quickly() {
     assert_eq!((ev.scene.len(), ev.error_count()), (1600, 1));
     assert!(ev.diagnostics.iter().any(|d| d.message.contains("複製が多すぎる")));
 }
+
+#[test]
+fn a_gap_cut_around_a_badge_is_not_too_close() {
+    let line = r#"{ "id": "l", "type": "line", "x1": 4, "y1": 12, "x2": 20, "y2": 12 }"#;
+    let badge = |cy: f64| format!(r#"{line}, {{ "id": "b", "type": "circle", "cx": 12, "cy": {cy}, "r": 3, "style": {{ "fill": "currentColor", "stroke": "none" }} }}"#);
+    let with_gap = |cy: f64, gap: f64| {
+        let mut r = recipe(&badge(cy));
+        r.modifiers = serde_json::from_str(&format!(r#"[{{ "type": "subtract", "entities": ["l"], "cutters": ["b"], "gap": {gap}, "keep": true }}]"#)).unwrap();
+        check_looks(&r, &evaluate(&r)).issues.into_iter().map(|i| (i.kind, i.message)).collect::<Vec<_>>()
+    };
+    assert!(has(&badge(15.3), LookKind::TooClose), "切り抜きがなければ、くっつく");
+    assert!(with_gap(15.3, 1.5).is_empty(), "{:?}", with_gap(15.3, 1.5));
+    assert!(with_gap(14.0, 1.5).is_empty());
+    // すき間が細すぎるときは、見えているすき間の幅で知らせる
+    let v = with_gap(15.3, 0.5);
+    assert!(v.len() == 1 && v[0].0 == LookKind::TooClose && v[0].1.contains("すき間が 0.5 "), "{v:?}");
+}

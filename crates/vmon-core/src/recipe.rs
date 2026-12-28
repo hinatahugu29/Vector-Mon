@@ -1002,7 +1002,8 @@ impl Recipe {
     }
 
     pub fn from_json_str(s: &str) -> Result<Recipe, String> {
-        let r: Recipe = serde_json::from_str(s).map_err(|e| format!("レシピの JSON を読めません: {e}"))?;
+        // メモ帳などが付ける先頭の目印（BOM）は読み飛ばす
+        let r: Recipe = serde_json::from_str(s.trim_start_matches('\u{feff}')).map_err(|e| format!("レシピの JSON を読めません: {e}"))?;
         if r.version > 1 {
             return Err(format!(
                 "レシピの版 {} はこのアプリより新しいため読めません（対応: 1）",

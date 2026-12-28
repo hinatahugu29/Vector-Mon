@@ -13,7 +13,79 @@ pub enum Leave {
     CloseSet,
 }
 
+/// 保存しようとしたら、外で変わっていたファイル。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Conflict {
+    pub files: Vec<PathBuf>,
+    /// 上書きできたら、続けてアプリを閉じる（「保存して閉じる」から来たとき）。
+    pub close: bool,
+}
+
 impl VectorMonApp {
+    /// ファイルの今の中身を「見たもの」として覚える（読んだ・書いた直後に呼ぶ）。
+    pub(crate) fn mark_seen(&mut self, p: &std::path::Path) {
+        match storage::stamp(p) {
+            Some(h) => self.seen.insert(p.to_path_buf(), h),
+            None => self.seen.remove(p),
+        };
+    }
+
+    /// 最後に見たあと、外で書き換えられたか。消えたファイルは作り直せばよいので数えない。
+    pub(crate) fn changed_outside(&self, p: &std::path::Path) -> bool {
+        self.seen.get(p).is_some_and(|old| storage::stamp(p).is_some_and(|now| now != *old))
+    }
+
+    /// 外で変わったファイルがあれば確認の窓を出し、true を返す（まだ何も書かない）。
+    pub(crate) fn ask_conflict(&mut self, targets: Vec<PathBuf>) -> bool {
+        let files: Vec<PathBuf> = targets.into_iter().filter(|p| self.changed_outside(p)).collect();
+        if files.is_empty() {
+            return false;
+        }
+        self.set_status(false, "ファイルが外で変わっていたので、まだ保存していません");
+        self.conflict = Some(Conflict { files, close: false });
+        true
+    }
+
+    /// 確認の窓の「上書きする」。見せたファイルだけを上書きし、そのあとに変わったものはもう一度確かめる。
+    pub(crate) fn conflict_overwrite(&mut self) {
+        let Some(c) = self.conflict.take() else { return };
+        for p in &c.files {
+            self.mark_seen(p);
+        }
+        self.save(false);
+        if let Some(n) = &mut self.conflict {
+            n.close = c.close;
+        }
+        self.leave_saved();
+    }
+
+    /// 確認の窓の「読み直す」。読めなければ今の編集を残す。
+    pub(crate) fn conflict_reload(&mut self) {
+        self.conflict = None;
+        self.leave = None;
+        self.close_dialog = false;
+        match self.set.as_ref().map(|s| (s.path.clone(), s.current.map(|c| s.icons[c].path.clone()))) {
+            Some((set, icon)) => {
+                self.open_set_now(set);
+                // 同じアイコンを開いたままにする
+                if let Some(i) = self.set.as_ref().and_then(|s| s.icons.iter().position(|x| Some(&x.path) == icon.as_ref())) {
+                    self.open_set_icon(i);
+                }
+            }
+            None => {
+                if let Some(p) = self.path.clone() {
+                    self.open_path_now(p);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn conflict_cancel(&mut self) {
+        self.conflict = None;
+        self.leave = None;
+        self.close_dialog = false;
+    }
+
     /// 別のものへ移る。未保存の変更があれば、移る前に確認の窓を出す。
     pub fn go(&mut self, to: Leave) {
         if self.has_unsaved() {
@@ -166,6 +238,7 @@ impl VectorMonApp {
                 let unknown = r.unknown_fields();
                 self.set = None;
                 self.load_recipe_fresh(r, Some(p.clone()));
+                self.mark_seen(&p);
                 if unknown.is_empty() {
                     self.set_status(true, format!("{} を開きました", p.display()));
                 } else {
@@ -200,10 +273,15 @@ impl VectorMonApp {
                 .save_file(),
         };
         let Some(path) = path else { return };
+        // 保存先を選んだときは、選ぶ窓が上書きを確かめている
+        if !save_as && self.path.as_ref() == Some(&path) && self.ask_conflict(vec![path.clone()]) {
+            return;
+        }
         match write_atomic(&path, self.recipe.to_json_pretty().as_bytes()) {
             Ok(()) => {
                 self.dirty = false;
                 self.saved = Some(self.recipe.clone());
+                self.mark_seen(&path);
                 self.set_status(true, format!("{} に保存しました", path.display()));
                 self.settings.add_recent(&path);
                 self.path = Some(path);
@@ -578,13 +656,23 @@ impl VectorMonApp {
 
     /// 今の状態を自動保存の形にする。
     pub fn session(&self) -> storage::Session {
+        let mut files: Vec<&PathBuf> = Vec::new();
+        match &self.set {
+            Some(st) => {
+                files.extend(st.icons.iter().zip(&st.icon_dirty).filter(|(_, d)| **d).map(|(i, _)| &i.path));
+                files.push(&st.path);
+            }
+            None => files.extend(&self.path),
+        }
         storage::Session {
+            seen: files.into_iter().filter_map(|p| self.seen.get(p).map(|h| (p.clone(), *h))).collect(),
             path: self.path.clone(),
             dirty: self.dirty,
             recipe: self.recipe.clone(),
             set: self.set.as_ref().map(|st| storage::SetSession {
                 path: st.path.clone(),
                 set: st.set_dirty.then(|| st.set.clone()),
+                base: (!st.set_dirty).then(|| st.set.clone()),
                 icons: st
                     .icons
                     .iter()
@@ -621,8 +709,15 @@ impl VectorMonApp {
     pub(crate) fn restore_session(&mut self, s: storage::Session) {
         let unsaved = s.has_unsaved();
         if let Some(ss) = s.set {
-            self.restore_set_session(ss);
+            self.restore_set_session(ss, s.path.as_deref(), &s.seen);
             if self.set.is_some() {
+                return;
+            }
+            // セットを開けず、未保存の変更もない: 開いていたアイコンだけを、ファイルの内容で開く
+            if !unsaved && let Some(p) = s.path.clone().filter(|p| p.exists()) {
+                let why = self.status.take();
+                self.open_path_now(p);
+                self.status = why;
                 return;
             }
         } else if !unsaved && let Some(p) = &s.path && p.exists() {
@@ -636,6 +731,8 @@ impl VectorMonApp {
         self.path = s.path;
         self.dirty = s.dirty;
         if s.dirty {
+            // 落ちている間にファイルが外で変わっていたら、保存のときに分かるようにする
+            self.seen.extend(s.seen);
             // 戻した内容はまだ保存していない。比べる相手はファイルの内容
             self.saved = self.path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| Recipe::from_json_str(&t).ok());
             self.set_status(true, "前回の保存していない変更を戻しました（保存するまでファイルは前のままです）");
@@ -855,6 +952,172 @@ mod tests {
         a.start(Some(old.session()), Some(pb));
         assert!(a.leave.is_none());
         assert_eq!(radius(&a), 4.0);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// アイコン 3 個（半径 3・4・5）のセットを作って開く。
+    fn set3(d: &std::path::Path, icons: &str) -> VectorMonApp {
+        for (n, r) in [("a.json", 3.0), ("b.json", 4.0), ("c.json", 5.0)] {
+            icon(d, n, r);
+        }
+        let p = d.join("set.json");
+        std::fs::write(&p, format!(r#"{{ "format": "vector-mon/set", "version": 1, "name": "s", "icons": [{icons}] }}"#)).unwrap();
+        let mut a = app();
+        a.open_path(p);
+        a
+    }
+    const ABC: &str = r#""a.json", "b.json", "c.json""#;
+    fn r_of(p: PathBuf) -> f64 {
+        match file(&p).entities[0].r {
+            Some(Num::Lit(v)) => v,
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn unsaved_icons_survive_a_lost_set_file() {
+        for how in ["gone", "broken", "removed", "old"] {
+            let d = temp(&format!("lost-{how}"));
+            let mut a = set3(&d, ABC);
+            set_radius(&mut a, 7.0);
+            a.open_set_icon(1);
+            set_radius(&mut a, 8.0);
+            a.open_set_icon(2);
+            // 自動保存のファイルに書いて読んだもの
+            let mut s: storage::Session = serde_json::from_str(&serde_json::to_string(&a.session()).unwrap()).unwrap();
+            let set = d.join("set.json");
+            match how {
+                "gone" => std::fs::remove_file(&set).unwrap(),
+                "broken" => std::fs::write(&set, "{ こわれ").unwrap(),
+                "removed" => std::fs::write(&set, r#"{ "format": "vector-mon/set", "version": 1, "icons": ["b.json"] }"#).unwrap(),
+                // 前の版の自動保存には、セットの控えも印もない
+                _ => {
+                    std::fs::remove_file(&set).unwrap();
+                    s.set.as_mut().unwrap().base = None;
+                    s.seen.clear();
+                }
+            }
+            let mut b = app();
+            b.start(Some(s), None);
+            assert!(b.has_unsaved() && !b.status.as_ref().unwrap().0, "{how}");
+            assert_eq!(b.session().set.unwrap().icons.len(), 2, "{how}: 次の自動保存にも残る");
+            b.save(false);
+            if how == "broken" {
+                assert!(b.conflict.is_some() && std::fs::read_to_string(&set).unwrap().contains("こわれ"));
+                b.conflict_overwrite();
+            }
+            assert!(b.conflict.is_none() && !b.has_unsaved(), "{how}: {:?}", b.status);
+            assert_eq!((r_of(d.join("a.json")), r_of(d.join("b.json"))), (7.0, 8.0), "{how}");
+            let mut c = app();
+            c.open_path(set);
+            assert_eq!(c.set.as_ref().unwrap().icons.len(), if matches!(how, "gone" | "broken") { 3 } else { 2 }, "{how}");
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    #[test]
+    fn unsaved_set_with_a_new_icon_is_restored() {
+        let d = temp("restore-added");
+        let mut a = set3(&d, r#""a.json", "b.json""#);
+        a.add_icon(d.join("c.json"));
+        set_radius(&mut a, 9.0);
+        let mut b = app();
+        b.start(Some(a.session()), None);
+        let st = b.set.as_ref().unwrap();
+        assert_eq!((st.icons.len(), st.set.icons.len(), st.current), (3, 3, Some(2)));
+        assert_eq!(radius(&b), 9.0);
+        b.save(false);
+        assert_eq!(r_of(d.join("c.json")), 9.0);
+        // 変更のない自動保存で、セットのファイルがない: アイコンだけをファイルから開く
+        let s = b.session();
+        std::fs::remove_file(d.join("set.json")).unwrap();
+        let mut c = app();
+        c.start(Some(s), None);
+        assert!(c.set.is_none() && !c.has_unsaved() && !c.status.as_ref().unwrap().0);
+        assert_eq!(c.path, Some(d.join("c.json")));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn files_changed_outside_are_not_overwritten_silently() {
+        let d = temp("outside");
+        let p = icon(&d, "a.json", 3.0);
+        let mut a = app();
+        a.open_path(p.clone());
+        set_radius(&mut a, 7.0);
+        // 時刻だけ変わって中身が同じなら、確かめない
+        icon(&d, "a.json", 3.0);
+        a.save(false);
+        assert!(a.conflict.is_none());
+        set_radius(&mut a, 7.5);
+        icon(&d, "a.json", 9.0);
+        a.save(false);
+        assert_eq!(a.conflict.as_ref().unwrap().files.as_slice(), std::slice::from_ref(&p));
+        assert_eq!((r_of(p.clone()), a.has_unsaved()), (9.0, true));
+        a.conflict_cancel();
+        a.save(false);
+        assert!(a.conflict.is_some(), "やめても、次の保存でまた確かめる");
+        a.conflict_reload();
+        assert_eq!((radius(&a), a.has_unsaved(), a.conflict.is_some()), (9.0, false, false));
+        // 落ちている間に変わった場合も、戻したあとの保存で確かめる
+        set_radius(&mut a, 6.0);
+        let s = a.session();
+        icon(&d, "a.json", 9.5);
+        let mut b = app();
+        b.start(Some(s), None);
+        // 「保存して続ける」は、答えが出るまで待ってから移る
+        b.go(Leave::New);
+        b.save(false);
+        b.leave_saved();
+        assert!(b.conflict.is_some() && b.leave.is_some());
+        b.conflict_overwrite();
+        assert!(b.leave.is_none() && b.path.is_none());
+        assert_eq!(r_of(p.clone()), 6.0);
+        // 消えたファイルは、そのまま作り直す
+        a.open_path_now(p.clone());
+        set_radius(&mut a, 5.0);
+        std::fs::remove_file(&p).unwrap();
+        a.save(false);
+        assert_eq!((r_of(p), a.has_unsaved()), (5.0, false));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn set_files_changed_outside_ask_before_writing_anything() {
+        let d = temp("outside-set");
+        let mut a = set3(&d, ABC);
+        set_radius(&mut a, 7.0);
+        a.open_set_icon(1);
+        set_radius(&mut a, 8.0);
+        icon(&d, "b.json", 1.5);
+        // 変更していないアイコンが外で変わっても、関係ない
+        icon(&d, "c.json", 1.75);
+        a.save(false);
+        assert_eq!(a.conflict.as_ref().unwrap().files, [d.join("b.json")]);
+        assert_eq!((r_of(d.join("a.json")), r_of(d.join("b.json"))), (3.0, 1.5), "1 つも書かない");
+        a.conflict_overwrite();
+        assert!(!a.has_unsaved());
+        assert_eq!((r_of(d.join("a.json")), r_of(d.join("b.json")), r_of(d.join("c.json"))), (7.0, 8.0, 1.75));
+        // 外で一覧に足されたアイコンを消さない。読み直すと足されたものが見える
+        a.rename_set("別名");
+        std::fs::write(d.join("set.json"), r#"{ "format": "vector-mon/set", "version": 1, "icons": ["c.json", "b.json", "a.json", "d.json"] }"#).unwrap();
+        a.save(false);
+        assert!(a.conflict.is_some());
+        a.conflict_reload();
+        assert_eq!(a.set.as_ref().unwrap().icons.len(), 4);
+        assert_eq!((radius(&a), a.has_unsaved()), (8.0, false), "同じアイコンを開いたまま");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_same_icon_twice_in_a_set_is_opened_once() {
+        let d = temp("twice");
+        let mut a = set3(&d, r#""a.json", "b.json", "./A.json""#);
+        assert_eq!(a.set.as_ref().unwrap().icons.len(), if cfg!(windows) { 2 } else { 3 });
+        assert!(!a.has_unsaved(), "開いただけでは未保存にしない");
+        set_radius(&mut a, 7.0);
+        a.save(false);
+        assert_eq!(r_of(d.join("a.json")), 7.0);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -5,7 +5,8 @@ use super::*;
 impl VectorMonApp {
     /// 閉じる前の確認の窓。
     pub(crate) fn close_window(&mut self, ctx: &egui::Context) {
-        if !self.close_dialog {
+        // 上書きの確認が出ている間は、そちらに答えてもらう
+        if !self.close_dialog || self.conflict.is_some() {
             return;
         }
         let mut close = false;
@@ -23,7 +24,9 @@ impl VectorMonApp {
                     if ui.button("保存して閉じる").clicked() {
                         self.save(false);
                         close = !self.has_unsaved();
-                        if !close {
+                        if let Some(c) = &mut self.conflict {
+                            c.close = true;
+                        } else if !close {
                             cancel = true;
                         }
                     }
@@ -65,7 +68,7 @@ impl VectorMonApp {
 
     /// 別のものを開く前の確認の窓。
     pub(crate) fn leave_window(&mut self, ctx: &egui::Context) {
-        let Some(to) = self.leave.clone() else { return };
+        let Some(to) = self.leave.clone().filter(|_| self.conflict.is_none()) else { return };
         egui::Window::new("別のものを開く前に")
             .collapsible(false)
             .resizable(false)
@@ -92,12 +95,56 @@ impl VectorMonApp {
     }
 
     /// 「保存して続ける」の続き。保存先を選ばなかった・書けなかったときは、移らずに残る。
+    /// 上書きの確認が出たら、答えが出るまで待つ。
     pub(crate) fn leave_saved(&mut self) {
+        if self.conflict.is_some() {
+            return;
+        }
         if let Some(to) = self.leave.take()
             && !self.has_unsaved()
         {
             self.go_now(to);
         }
+    }
+
+    /// 保存しようとしたファイルが、このアプリの外で変わっていたときの確認の窓。
+    pub(crate) fn conflict_window(&mut self, ctx: &egui::Context) {
+        let Some(c) = &self.conflict else { return };
+        let names: Vec<String> = c.files.iter().map(|p| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()).collect();
+        let close = c.close;
+        egui::Window::new("ファイルが外で変わっています")
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label("開いたあとに、ほかのアプリなどが次のファイルを書き換えました。まだ保存していません。");
+                for n in names.iter().take(5) {
+                    ui.label(RichText::new(format!("・{n}")).strong());
+                }
+                if names.len() > 5 {
+                    ui.label(format!("ほか {} 個", names.len() - 5));
+                }
+                ui.label("両方を残したいときは「やめる」を押し、「名前を付けて保存...」で今の図形を別のファイルにしてください。");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("上書きする").on_hover_text("外での変更は消え、このアプリの内容になります").clicked() {
+                        self.conflict_overwrite();
+                        if close && !self.has_unsaved() {
+                            self.close_dialog = false;
+                            self.allow_close = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                    let what = if self.set.is_some() { "セット全体を読み直します。どのアイコンも、保存していない変更は捨てます" } else { "ファイルの内容にします。保存していない変更は捨てます" };
+                    if ui.button("読み直す").on_hover_text(format!("{what}（元に戻せません）")).clicked() {
+                        self.conflict_reload();
+                    }
+                    if ui.button("やめる").clicked() {
+                        self.conflict_cancel();
+                    }
+                });
+            });
     }
 
     /// キーとマウスの一覧の窓。中身は使い方（docs/manual.md）の章をそのまま使う。

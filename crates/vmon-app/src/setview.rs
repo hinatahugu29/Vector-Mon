@@ -9,7 +9,7 @@ use eframe::egui::{self, Color32, RichText};
 use vmon_core::constraints::ConstraintState;
 use vmon_core::recipe::{Num, Params, Recipe};
 use vmon_core::render::{RenderOptions, render_icon};
-use vmon_core::set::{ExportOptions, IconSet, SetIcon, export_set, load_set, relative_path};
+use vmon_core::set::{ExportOptions, IconSet, SetIcon, export_set, load_icons, relative_path};
 use vmon_core::{evaluate, write_atomic};
 
 use crate::app::files::Leave;
@@ -60,7 +60,37 @@ pub struct SetState {
     pub preview_variant: Option<usize>,
 }
 
+/// セットのファイルを読む。同じファイルを指すアイコンは 1 つにまとめる（まとめた数も返す）。
+fn read_set(path: &Path) -> Result<(IconSet, usize), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{} を読めません: {e}", path.display()))?;
+    let mut set = IconSet::from_json_str(&text)?;
+    let n = set.dedup_icons(path);
+    Ok((set, n))
+}
+
 impl SetState {
+    /// `set` を、並んだアイコンをファイルから読んで開いた状態にする（未保存の変更なし）。
+    fn new(path: PathBuf, set: IconSet) -> Self {
+        let icons = load_icons(&set, &path);
+        let mut st = SetState {
+            path,
+            saved_set: set.clone(),
+            saved_icons: icons.iter().map(|i| i.recipe.clone().ok()).collect(),
+            set,
+            icons,
+            current: None,
+            icon_dirty: Vec::new(),
+            set_dirty: false,
+            thumbs: Vec::new(),
+            thumb_px: 48,
+            export: ExportOptions { sheet: true, foreground: FG_ON_LIGHT, ..Default::default() },
+            variants_open: false,
+            new_variant: String::new(),
+            preview_variant: None,
+        };
+        st.reset_lists();
+        st
+    }
     pub fn any_dirty(&self) -> bool {
         self.set_dirty || self.icon_dirty.iter().any(|d| *d)
     }
@@ -79,26 +109,11 @@ impl VectorMonApp {
     pub(crate) fn open_set_now(&mut self, path: PathBuf) {
         // 区切りを正規化した絶対パスにする（ファイルダイアログの初期フォルダに使うため）
         let path = std::path::absolute(&path).unwrap_or(path);
-        match load_set(&path) {
-            Ok((set, icons)) => {
-                let n = icons.len();
-                let mut st = SetState {
-                    path: path.clone(),
-                    saved_set: set.clone(),
-                    saved_icons: icons.iter().map(|i| i.recipe.clone().ok()).collect(),
-                    set,
-                    icons,
-                    current: None,
-                    icon_dirty: Vec::new(),
-                    set_dirty: false,
-                    thumbs: Vec::new(),
-                    thumb_px: 48,
-                    export: ExportOptions { sheet: true, foreground: FG_ON_LIGHT, ..Default::default() },
-                    variants_open: false,
-                    new_variant: String::new(),
-                    preview_variant: None,
-                };
-                st.reset_lists();
+        match read_set(&path) {
+            Ok((set, merged)) => {
+                let st = SetState::new(path.clone(), set);
+                let n = st.icons.len();
+                self.mark_set_seen(&st);
                 let first = st.icons.iter().position(|i| i.recipe.is_ok());
                 let bad = st.icons.iter().filter(|i| i.recipe.is_err()).count();
                 self.set = Some(st);
@@ -112,50 +127,96 @@ impl VectorMonApp {
                 if bad > 0 {
                     msg += &format!("。読めないレシピが {bad} 個あります");
                 }
+                if merged > 0 {
+                    msg += &format!("。同じファイルが重ねて書かれていたので、{merged} 個を省きました");
+                }
                 self.set_status(bad == 0, msg);
             }
             Err(e) => self.set_status(false, e),
         }
     }
 
+    /// セットのファイルと、並んだアイコンの今の中身を「見たもの」として覚える。
+    fn mark_set_seen(&mut self, st: &SetState) {
+        self.mark_seen(&st.path);
+        for i in &st.icons {
+            self.mark_seen(&i.path);
+        }
+    }
+
     /// 自動保存からセットを戻す: ファイルから開き、未保存だった変更を重ねる。
-    pub fn restore_set_session(&mut self, ss: crate::storage::SetSession) {
-        if !ss.path.exists() {
-            self.set_status(false, format!("前回のセット {} が見つかりません", ss.path.display()));
+    ///
+    /// セットのファイルが消えたり壊れたりしていても、未保存の変更があれば控えから組み立てる。
+    /// 控えはこのあと上書きされるので、ここで戻せなかった変更は失われる。
+    /// `current` は開いていたアイコンのファイル、`seen` は前回最後に見たときのファイルの印。
+    pub fn restore_set_session(&mut self, ss: crate::storage::SetSession, current: Option<&Path>, seen: &std::collections::BTreeMap<PathBuf, u64>) {
+        let file = read_set(&ss.path);
+        if ss.set.is_none() && ss.icons.is_empty() {
+            // 未保存の変更はない: ファイルから開くだけ
+            match file {
+                Ok(_) => {
+                    self.open_set_now(ss.path);
+                    let i = self.set.as_ref().and_then(|st| st.icons.iter().position(|i| Some(i.path.as_path()) == current && i.recipe.is_ok()));
+                    if let Some(i) = i {
+                        self.open_set_icon(i);
+                    }
+                }
+                Err(e) => self.set_status(false, format!("前回のセットを開けません: {e}")),
+            }
             return;
         }
-        self.open_set(ss.path.clone());
-        let Some(st) = &mut self.set else { return };
-        let mut n = 0;
-        if let Some(set) = ss.set {
-            st.set = set;
-            st.set_dirty = true;
+        let edited = ss.set.is_some();
+        let dir = ss.path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let from_file = file.as_ref().ok().map(|(s, _)| s.clone());
+        let set = ss.set.or_else(|| from_file.clone()).or(ss.base).unwrap_or_default();
+        let mut st = SetState::new(ss.path.clone(), set);
+        // 比べる相手はファイルの内容。読めなければ空にして、保存で必ず書き直す
+        st.saved_set = from_file.unwrap_or_default();
+        let mut n = usize::from(edited);
+        let mut back = 0;
+        for (p, r) in ss.icons {
+            let i = match st.icons.iter().position(|i| i.path == p) {
+                Some(i) => i,
+                None => {
+                    // 外でセットから外されていた: 変更を失わないように一覧へ戻す
+                    let rel = relative_path(&dir, &p);
+                    st.set.icons.push(rel.clone());
+                    st.saved_icons.push(std::fs::read_to_string(&p).ok().and_then(|t| Recipe::from_json_str(&t).ok()));
+                    st.icons.push(SetIcon { rel, path: p, recipe: Err(String::new()) });
+                    back += 1;
+                    st.icons.len() - 1
+                }
+            };
+            st.icons[i].recipe = Ok(r);
+            st.reset_lists();
+            st.icon_dirty[i] = true;
             n += 1;
         }
-        let mut missing = 0;
-        for (p, r) in ss.icons {
-            match st.icons.iter().position(|i| i.path == p) {
-                Some(i) => {
-                    st.icons[i].recipe = Ok(r);
-                    st.icon_dirty[i] = true;
-                    n += 1;
-                }
-                None => missing += 1,
+        st.set_dirty = st.set != st.saved_set;
+        self.mark_set_seen(&st);
+        // 前回の変更は、前回見た内容をもとにしている。そのあと外で変わっていたら、保存のときに確かめる
+        for (p, h) in seen {
+            let based = if *p == st.path { edited || file.is_err() } else { st.icons.iter().zip(&st.icon_dirty).any(|(i, d)| *d && i.path == *p) };
+            if based {
+                self.seen.insert(p.clone(), *h);
             }
         }
-        st.reset_lists();
-        let cur = ss.current.filter(|&c| st.icons.get(c).is_some_and(|i| i.recipe.is_ok()));
+        let cur = st.icons.iter().position(|i| Some(i.path.as_path()) == current && i.recipe.is_ok());
         let first = st.icons.iter().position(|i| i.recipe.is_ok());
-        if let Some(i) = cur.or(first) {
-            self.open_set_icon(i);
+        self.set = Some(st);
+        self.settings.add_recent(&ss.path);
+        match cur.or(first) {
+            Some(i) => self.open_set_icon(i),
+            None => self.load_recipe_fresh(Recipe::default(), None),
         }
-        if n > 0 {
-            let mut msg = format!("前回の保存していない変更を戻しました（{n} 件。保存するまでファイルは前のままです）");
-            if missing > 0 {
-                msg += &format!("。セットから外れていて戻せなかったアイコンが {missing} 個あります");
-            }
-            self.set_status(missing == 0, msg);
+        self.dirty = true;
+        let mut msg = format!("前回の保存していない変更を戻しました（{n} 件。保存するまでファイルは前のままです）");
+        if let Err(e) = &file {
+            msg += &format!("。セットのファイルを開けないので、控えから組み立てました。保存するとファイルを作り直します（{e}）");
+        } else if back > 0 {
+            msg += &format!("。セットから外されていたアイコン {back} 個は、変更を失わないように一覧へ戻しました");
         }
+        self.set_status(file.is_ok() && back == 0, msg);
     }
 
     /// セットのアイコン i を編集対象にする（Undo の履歴はアイコンごとに区切る）。
@@ -199,7 +260,10 @@ impl VectorMonApp {
         self.set = None;
         let read = cur.and_then(|p| std::fs::read_to_string(&p).ok().and_then(|t| Recipe::from_json_str(&t).ok()).map(|r| (r, p)));
         match read {
-            Some((r, p)) => self.load_recipe_fresh(r, Some(p)),
+            Some((r, p)) => {
+                self.mark_seen(&p);
+                self.load_recipe_fresh(r, Some(p));
+            }
             None => self.load_recipe_fresh(Recipe::default(), None),
         }
         self.set_status(true, "セットを閉じました");
@@ -314,6 +378,16 @@ impl VectorMonApp {
             self.set_status(false, "開いているアイコンがないので保存できません。「名前を付けて保存...」でファイルにしてから、「追加...」でセットに加えてください");
             return;
         }
+        let mut targets: Vec<PathBuf> = st.icons.iter().zip(&st.icon_dirty).filter(|(i, d)| **d && i.recipe.is_ok()).map(|(i, _)| i.path.clone()).collect();
+        if st.set_dirty {
+            targets.push(st.path.clone());
+        }
+        // 1 つでも外で変わっていたら、何も書かずに確かめる
+        if self.ask_conflict(targets) {
+            return;
+        }
+        let Some(st) = &mut self.set else { return };
+        let mut written = Vec::new();
         let mut n = 0;
         let mut errs = Vec::new();
         for i in 0..st.icons.len() {
@@ -324,6 +398,7 @@ impl VectorMonApp {
                 match write_atomic(&st.icons[i].path, r.to_json_pretty().as_bytes()) {
                     Ok(()) => {
                         st.icon_dirty[i] = false;
+                        written.push(st.icons[i].path.clone());
                         st.saved_icons[i] = Some(r.clone());
                         n += 1;
                     }
@@ -335,11 +410,15 @@ impl VectorMonApp {
             match write_atomic(&st.path, st.set.to_json_pretty().as_bytes()) {
                 Ok(()) => {
                     st.set_dirty = false;
+                    written.push(st.path.clone());
                     st.saved_set = st.set.clone();
                     n += 1;
                 }
                 Err(e) => errs.push(format!("{}: {e}", st.path.display())),
             }
+        }
+        for p in &written {
+            self.mark_seen(p);
         }
         if errs.is_empty() {
             self.dirty = false;
@@ -408,6 +487,7 @@ impl VectorMonApp {
         }
         let recipe = std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| Recipe::from_json_str(&t));
         let ok = recipe.is_ok();
+        self.mark_seen(&p);
         let st = self.set.as_mut().unwrap();
         st.set.icons.push(rel.clone());
         st.saved_icons.push(recipe.clone().ok());

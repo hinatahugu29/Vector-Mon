@@ -212,3 +212,35 @@ fn relative_paths() {
     assert_eq!(relative_path(Path::new("C:/a"), Path::new("C:/a/x.json")), "x.json");
     assert_eq!(relative_path(Path::new("C:/a"), Path::new("D:/b/x.json")), "D:/b/x.json");
 }
+
+#[test]
+fn export_never_overwrites_its_own_files_and_keeps_names_apart() {
+    let dir = std::env::temp_dir().join(format!("vmon-set-names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let names = ["家", "鍵", "gear", "gear-outline", "a b", "a-b", "sprite"];
+    let json = |r: f64| {
+        format!(r#"{{ "format": "vector-mon/recipe", "version": 1, "entities": [{{ "id": "c", "type": "circle", "cx": 12, "cy": 12, "r": {r} }}] }}"#)
+    };
+    for (i, n) in names.iter().enumerate() {
+        // メモ帳などが付ける BOM があっても読める
+        std::fs::write(dir.join(format!("{n}.json")), format!("\u{feff}{}", json(i as f64 + 2.0))).unwrap();
+    }
+    let list = names.map(|n| format!("\"{n}.json\"")).join(",");
+    std::fs::write(dir.join("set.json"), format!("\u{feff}{{ \"format\": \"vector-mon/set\", \"version\": 1, \"icons\": [{list}] }}")).unwrap();
+    let (set, icons) = load_set(&dir.join("set.json")).unwrap();
+    assert!(icons.iter().all(|i| i.recipe.is_ok()));
+    let out = dir.join("out");
+    let opts = ExportOptions { outline_svg: true, sprite: true, types: true, ..Default::default() };
+    let rep = export_set(&set, &icons, &out, &opts);
+    let failed: Vec<&str> = rep.failed.iter().map(|f| f.0.as_str()).collect();
+    // gear の輪郭と gear-outline、「a b」と a-b（スプライトの名前）、sprite というアイコンとスプライト
+    assert_eq!(failed, ["gear-outline", "a-b", "sprite.svg"], "{:?}", rep.failed);
+    assert_eq!(rep.written.len(), std::fs::read_dir(&out).unwrap().count(), "数と実際のファイルが合う");
+    assert!(std::fs::read_to_string(out.join("gear-outline.svg")).unwrap().contains("<path"), "gear の輪郭が残る");
+    let types = std::fs::read_to_string(out.join("icons.d.ts")).unwrap();
+    assert!(types.contains("| \"家\"") && types.contains("| \"鍵\"") && types.contains("| \"a-b\""), "{types}");
+    std::fs::remove_dir_all(&dir).unwrap();
+    use vmon_core::set::symbol_id;
+    assert_eq!([symbol_id("gear"), symbol_id("16x"), symbol_id("a&\"b"), symbol_id("家 2")], ["gear", "i-16x", "a--b", "家-2"]);
+}

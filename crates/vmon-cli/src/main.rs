@@ -37,7 +37,9 @@ Vector-Mon CLI（試作）
   vector-mon-cli guide
       チャット AI 向けのレシピ説明書を表示する
   vector-mon-cli mcp
-      MCP サーバーとして動く（標準入出力）。ツール: recipe_guide / check_recipe / render_png / render_svg / fix_request
+      MCP サーバーとして動く（標準入出力）。ツール:
+      recipe_guide / check_recipe / render_png / render_svg / render_sheet / fix_request /
+      import_svg / solve_constraints / bake_constraint
       レシピは JSON の文字列で受け取り、ファイルは読み書きしない
 ";
 

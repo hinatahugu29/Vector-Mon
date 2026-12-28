@@ -124,6 +124,24 @@ fn segs(lines: &[(Vec<P>, bool)]) -> Vec<(P, P)> {
     v
 }
 
+/// 折れ線の集まり（点の並びと、閉じているか）。
+type Lines = Vec<(Vec<P>, bool)>;
+
+/// 描かれる範囲（線の太さ・切り抜き込み）の輪郭。
+fn visible(it: &SceneItem, ev: &Evaluation) -> Lines {
+    let (shapes, _) = crate::outline::area_of(std::iter::once(it), &ev.cuts, TOL);
+    shapes.into_iter().flatten().filter(|c| !c.is_empty()).map(|c| (c.into_iter().map(|q| P { x: q[0], y: q[1] }).collect(), true)).collect()
+}
+
+/// 描かれる範囲どうしのすき間（重なっていれば 0、`limit` より離れているか、どちらかが見えなければ無限大）。
+fn visible_gap(a: &[(Vec<P>, bool)], b: &[(Vec<P>, bool)], limit: f64) -> f64 {
+    let (Some(p), Some(q)) = (a.first(), b.first()) else { return f64::INFINITY };
+    if inside(p.0[0], b) || inside(q.0[0], a) {
+        return 0.0;
+    }
+    nearest_at(&segs(a), &segs(b), limit).0
+}
+
 fn point_seg(q: P, a: P, b: P) -> f64 {
     let ab = b.sub(a);
     let l2 = ab.dot(ab);
@@ -337,6 +355,8 @@ pub fn check_looks(recipe: &Recipe, ev: &Evaluation) -> LookReport {
     // 組の点検
     let pairs_skipped = items.len() > MAX_PAIR_ITEMS;
     let items = if pairs_skipped { Vec::new() } else { items };
+    // 切り抜きのある図形とその相手だけ、実際に描かれる範囲を作って使い回す
+    let mut areas: Vec<Option<Lines>> = items.iter().map(|_| None).collect();
     let all_segs: Vec<Vec<(P, P)>> = items.iter().map(|x| segs(&x.lines)).collect();
     for i in 0..items.len() {
         for j in (i + 1)..items.len() {
@@ -357,6 +377,20 @@ pub fn check_looks(recipe: &Recipe, ev: &Evaluation) -> LookReport {
             let (sa, sb) = (&all_segs[i], &all_segs[j]);
             let (d, mid) = nearest_at(sa, sb, reach);
             let (la, lb) = (label(recipe, a.it), label(recipe, b.it));
+            // 切り抜きで空けたすき間があるなら、描かれる範囲で見て十分に離れていれば問題ない（バッジの周りなど）
+            let mut cut_gap = None;
+            if d < reach && !(a.it.cuts.is_empty() && b.it.cuts.is_empty()) {
+                for k in [i, j] {
+                    if areas[k].is_none() {
+                        areas[k] = Some(visible(items[k].it, ev));
+                    }
+                }
+                let g = visible_gap(areas[i].as_ref().unwrap(), areas[j].as_ref().unwrap(), min_gap);
+                if g >= min_gap - eps {
+                    continue;
+                }
+                cut_gap = Some(g).filter(|g| *g > eps);
+            }
             if d <= eps {
                 // 交わっている: 開いた線の端が、相手の中心線を少しだけ越えていないか
                 for (x, y, sy, lx, ly) in [(a, b, sb, &la, &lb), (b, a, sa, &lb, &la)] {
@@ -387,7 +421,7 @@ pub fn check_looks(recipe: &Recipe, ev: &Evaluation) -> LookReport {
             if gap >= min_gap - eps {
                 continue;
             }
-            let gap = if gap.abs() < eps { 0.0 } else { gap };
+            let gap = cut_gap.unwrap_or(if gap.abs() < eps { 0.0 } else { gap });
             // すき間がほかの図形の線や塗りに隠れているなら見えない（歯車の歯の付け根が外周の線の下にある など）
             let hidden = items.iter().enumerate().any(|(k, c)| {
                 let h = c.w / 2.0;

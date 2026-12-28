@@ -607,3 +607,18 @@ fn huge_numbers_are_errors_and_do_not_hang() {
     let ev = eval("24", r#"{ "id": "a", "type": "arc", "r": 5, "cx": 12, "cy": 12, "start": 3690, "end": 90 }"#, "");
     assert_eq!(ev.error_count(), 0);
 }
+
+#[test]
+fn point_on_a_rect_side_says_what_can_be_used() {
+    let r = Recipe::from_json_str(
+        r#"{ "format": "vector-mon/recipe", "version": 1, "entities": [
+            { "id": "body", "type": "rect", "x": 4, "y": 4, "w": 16, "h": 16 },
+            { "id": "l", "type": "line", "x1": 4, "y1": 9, "x2": 20, "y2": 9 }],
+            "constraints": [{ "type": "point_on", "a": "l.p1", "b": "body.s3" }, { "type": "point_on", "a": "l.p1", "b": "nai" }] }"#,
+    )
+    .unwrap();
+    let ev = evaluate(&r);
+    let m: Vec<String> = ev.constraints.iter().map(|c| format!("{c:?}")).collect();
+    assert!(m[0].contains("body.s3") && m[0].contains("line") && m[0].contains("円・円弧だけ"), "{m:?}");
+    assert!(!m[1].contains("円・円弧だけ") && m[1].contains("nai"), "{m:?}");
+}
