@@ -932,7 +932,7 @@ impl Default for Recipe {
             format: Self::default_format(),
             version: Self::default_version(),
             name: String::new(),
-            canvas: Canvas::default(),
+            canvas: Canvas { padding: Num::Expr("$padding".into()), ..Canvas::default() },
             parameters: Params(vec![
                 Param {
                     name: "stroke_width".into(),

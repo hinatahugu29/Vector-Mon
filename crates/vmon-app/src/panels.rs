@@ -59,6 +59,25 @@ pub fn left_panel(app: &mut VectorMonApp, ui: &mut egui::Ui, _ctx: &egui::Contex
         }
     });
 
+    section(ui, "名前");
+    egui::Grid::new("name_grid").num_columns(2).show(ui, |ui| {
+        ui.label("アイコン");
+        let name = app.recipe.name.clone();
+        if let Some(s) = text_field(ui, "recipe_name", &name, 190.0, "無題") {
+            app.edit(None, |r| r.name = s.trim().to_string());
+        }
+        ui.end_row();
+        if let Some(name) = app.set.as_ref().map(|s| s.set.name.clone()) {
+            ui.label("セット");
+            if let Some(s) = text_field(ui, "set_name", &name, 190.0, "無題") {
+                app.rename_set(&s);
+            }
+            ui.end_row();
+        }
+    })
+    .response
+    .on_hover_text("SVG の題名や、保存するときのファイル名の候補に使います。ファイルの名前は変わりません");
+
     section(ui, "キャンバス");
     egui::Grid::new("canvas_grid").num_columns(3).show(ui, |ui| {
         let fields: [(&str, Num); 3] = [

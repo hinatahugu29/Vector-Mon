@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Color32, RichText};
 use vmon_core::constraints::ConstraintState;
-use vmon_core::recipe::Recipe;
+use vmon_core::recipe::{Num, Params, Recipe};
 use vmon_core::render::{RenderOptions, render_icon};
 use vmon_core::set::{ExportOptions, IconSet, SetIcon, export_set, load_set, relative_path};
 use vmon_core::{evaluate, write_atomic};
 
+use crate::app::files::Leave;
 use crate::app::{BG_LIGHT, FG_ON_LIGHT, VectorMonApp};
 use crate::widgets::{COLOR_BAD, COLOR_DIM, COLOR_OK, COLOR_WARN};
 
@@ -69,9 +70,10 @@ impl SetState {
 
 impl VectorMonApp {
     pub fn open_set(&mut self, path: PathBuf) {
-        if !self.can_leave_set() {
-            return;
-        }
+        self.go(Leave::OpenSet(path));
+    }
+
+    pub(crate) fn open_set_now(&mut self, path: PathBuf) {
         // 区切りを正規化した絶対パスにする（ファイルダイアログの初期フォルダに使うため）
         let path = std::path::absolute(&path).unwrap_or(path);
         match load_set(&path) {
@@ -96,8 +98,10 @@ impl VectorMonApp {
                 let bad = st.icons.iter().filter(|i| i.recipe.is_err()).count();
                 self.set = Some(st);
                 self.settings.last_path = Some(path.clone());
-                if let Some(i) = first {
-                    self.open_set_icon(i);
+                match first {
+                    Some(i) => self.open_set_icon(i),
+                    // 前に開いていたレシピを残すと、セットのものに見えてしまう
+                    None => self.load_recipe_fresh(Recipe::default(), None),
                 }
                 let mut msg = format!("セット {} を開きました（アイコン {n}）", path.display());
                 if bad > 0 {
@@ -181,30 +185,131 @@ impl VectorMonApp {
         }
     }
 
-    /// セットを閉じても（別のファイルを開いても）よいか。未保存の変更があれば断る。
-    pub fn can_leave_set(&mut self) -> bool {
-        if self.set.as_ref().is_some_and(SetState::any_dirty) {
-            self.set_status(false, "セットに未保存の変更があります。保存（Ctrl+S）してから開いてください");
-            return false;
-        }
-        true
+    pub fn close_set(&mut self) {
+        self.go(Leave::CloseSet);
     }
 
-    pub fn close_set(&mut self) {
-        if self.can_leave_set() {
-            // 開いていたアイコンは単体のレシピ（ファイルの値）として開き直す
-            let cur = self.set.as_ref().and_then(|s| s.current.and_then(|c| s.icons[c].recipe.clone().ok().map(|r| (r, s.icons[c].path.clone()))));
-            self.set = None;
-            if let Some((r, p)) = cur {
-                self.load_recipe_fresh(r, Some(p));
-            }
-            self.set_status(true, "セットを閉じました");
+    pub(crate) fn close_set_now(&mut self) {
+        // 開いていたアイコンは単体のレシピとして開き直す（保存せずに閉じることもあるので、ファイルの内容で）
+        let cur = self.set.as_ref().and_then(|s| s.current.map(|c| s.icons[c].path.clone()));
+        self.set = None;
+        let read = cur.and_then(|p| std::fs::read_to_string(&p).ok().and_then(|t| Recipe::from_json_str(&t).ok()).map(|r| (r, p)));
+        match read {
+            Some((r, p)) => self.load_recipe_fresh(r, Some(p)),
+            None => self.load_recipe_fresh(Recipe::default(), None),
         }
+        self.set_status(true, "セットを閉じました");
+    }
+
+    /// 今のレシピを最初の 1 個にして、セットを作る（レシピが未保存なら、先に保存先を決める）。
+    pub fn create_set_dialog(&mut self) {
+        if self.path.is_none() || self.dirty {
+            self.save(false);
+            if self.path.is_none() || self.dirty {
+                return;
+            }
+        }
+        let Some(icon) = self.path.clone() else { return };
+        let dir = icon.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let Some(p) = rfd::FileDialog::new()
+            .set_title("セットのファイルの保存先（アイコンのファイルとは別の名前で）")
+            .add_filter("セット JSON", &["json"])
+            .set_directory(&dir)
+            .set_file_name("my-set.json")
+            .save_file()
+        else {
+            return;
+        };
+        self.create_set(p);
+    }
+
+    /// 保存済みの今のレシピから、`path` にセットのファイルを作って開く。
+    pub(crate) fn create_set(&mut self, path: PathBuf) {
+        let Some(icon) = self.path.clone().filter(|_| !self.has_unsaved()) else {
+            self.set_status(false, "今のレシピを保存してから、セットを作ってください");
+            return;
+        };
+        if path.exists() {
+            self.set_status(false, format!("{} はもうあります。上書きしないので、別の名前にしてください", path.display()));
+            return;
+        }
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        // どのアイコンでもそろえたい値だけを、はじめから共通にする（ほかは「共通に」で足せる）
+        let shared = self.recipe.parameters.0.iter().filter(|p| ["stroke_width", "padding", "radius"].contains(&p.name.as_str())).cloned();
+        let set = IconSet {
+            name: path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+            parameters: Params(shared.collect()),
+            icons: vec![relative_path(&dir, &icon)],
+            ..Default::default()
+        };
+        match write_atomic(&path, set.to_json_pretty().as_bytes()) {
+            Ok(()) => {
+                self.open_set_now(path);
+                self.set_status(true, "セットを作りました。下の帯の「新しいアイコン...」「追加...」でアイコンを足せます");
+            }
+            Err(e) => self.set_status(false, format!("保存できません: {e}")),
+        }
+    }
+
+    fn new_icon_dialog(&mut self) {
+        let Some(st) = &self.set else { return };
+        let dir = st.icons.last().and_then(|i| i.path.parent()).or(st.path.parent()).unwrap_or(Path::new("."));
+        let dir = std::path::absolute(dir).unwrap_or(dir.to_path_buf());
+        if let Some(p) = rfd::FileDialog::new()
+            .set_title("新しいアイコンの保存先（ファイル名がアイコンの名前になります）")
+            .add_filter("レシピ JSON", &["json"])
+            .set_directory(dir)
+            .set_file_name("new-icon.json")
+            .save_file()
+        {
+            self.new_icon(p);
+        }
+    }
+
+    /// 空のアイコンを `path` に作り、セットに加えて開く。
+    pub(crate) fn new_icon(&mut self, path: PathBuf) {
+        let Some(st) = &self.set else { return };
+        if path.exists() {
+            self.set_status(false, format!("{} はもうあります。上書きしないので、別の名前にするか、「追加...」で加えてください", path.display()));
+            return;
+        }
+        let mut r = Recipe { name: path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), ..Default::default() };
+        // 大きさは今のアイコンに合わせ、共通の値は全部使えるようにしておく
+        if let (Num::Lit(w), Num::Lit(h)) = (&self.recipe.canvas.width, &self.recipe.canvas.height) {
+            (r.canvas.width, r.canvas.height) = (Num::Lit(*w), Num::Lit(*h));
+        }
+        for p in &st.set.parameters.0 {
+            match r.parameters.get_mut(&p.name) {
+                Some(q) => *q = p.clone(),
+                None => r.parameters.0.push(p.clone()),
+            }
+        }
+        r.colors.extend(st.set.colors.clone());
+        match write_atomic(&path, r.to_json_pretty().as_bytes()) {
+            Ok(()) => self.add_icon(path),
+            Err(e) => self.set_status(false, format!("保存できません: {e}")),
+        }
+    }
+
+    /// セットの名前を変える（Undo の対象外）。
+    pub fn rename_set(&mut self, name: &str) {
+        let Some(st) = &mut self.set else { return };
+        st.set.name = name.trim().to_string();
+        st.set_dirty = true;
+        self.dirty = true;
+        self.touch_autosave();
     }
 
     /// セットの変更をすべて保存する（変更のあったレシピとセットのファイル）。
     pub fn save_set(&mut self) {
+        let drawn = self.history.can_undo();
         let Some(st) = &mut self.set else { return };
+        if st.current.is_none() && drawn {
+            // どのアイコンのものでもない図形なので、書く先がない。保存したことにして失わせない
+            self.set_status(false, "開いているアイコンがないので保存できません。「名前を付けて保存...」でファイルにしてから、「追加...」でセットに加えてください");
+            return;
+        }
         let mut n = 0;
         let mut errs = Vec::new();
         for i in 0..st.icons.len() {
@@ -278,7 +383,23 @@ impl VectorMonApp {
         let Some(p) = rfd::FileDialog::new().add_filter("レシピ JSON", &["json"]).set_directory(&dir).pick_file() else {
             return;
         };
+        self.add_icon(p);
+    }
+
+    /// レシピのファイルをセットに加えて開く。
+    pub(crate) fn add_icon(&mut self, p: PathBuf) {
+        let p = std::path::absolute(&p).unwrap_or(p);
+        let Some(st) = &self.set else { return };
+        let dir = st.path.parent().unwrap_or(Path::new(".")).to_path_buf();
         let rel = relative_path(&dir, &p);
+        // 同じファイルを 2 つ並べると、保存のときに片方の変更がもう片方で消える
+        if let Some(i) = st.icons.iter().position(|i| relative_path(&dir, &i.path).eq_ignore_ascii_case(&rel)) {
+            if st.current != Some(i) {
+                self.open_set_icon(i);
+            }
+            self.set_status(false, format!("{rel} は、もうこのセットに入っています"));
+            return;
+        }
         let recipe = std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| Recipe::from_json_str(&t));
         let ok = recipe.is_ok();
         let st = self.set.as_mut().unwrap();
@@ -297,6 +418,10 @@ impl VectorMonApp {
     fn remove_current_icon(&mut self) {
         let Some(st) = &mut self.set else { return };
         let Some(c) = st.current else { return };
+        if st.icons.len() == 1 {
+            self.set_status(false, "最後の 1 個は外せません。先に別のアイコンを足してください");
+            return;
+        }
         if st.icon_dirty[c] {
             self.set_status(false, "このアイコンに未保存の変更があります。保存してから外してください");
             return;
@@ -308,8 +433,9 @@ impl VectorMonApp {
         st.current = None;
         st.reset_lists();
         let next = st.icons.iter().position(|i| i.recipe.is_ok());
-        if let Some(i) = next {
-            self.open_set_icon(i);
+        match next {
+            Some(i) => self.open_set_icon(i),
+            None => self.load_recipe_fresh(Recipe::default(), None),
         }
         self.dirty = true;
         self.set_status(true, format!("セットから {rel} を外しました（ファイルは残っています）"));
@@ -395,7 +521,10 @@ pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             st.variants_open = !st.variants_open;
         }
         ui.separator();
-        if ui.button("追加...").on_hover_text("レシピのファイルをセットに加える").clicked() {
+        if ui.button("新しいアイコン...").on_hover_text("空のアイコンのファイルを作って、セットに加える").clicked() {
+            action = Some("new");
+        }
+        if ui.button("追加...").on_hover_text("すでにあるレシピのファイルをセットに加える").clicked() {
             action = Some("add");
         }
         if ui.add_enabled(st.current.is_some(), egui::Button::new("外す")).on_hover_text("開いているアイコンをセットの一覧から外す（ファイルは消しません）").clicked() {
@@ -499,6 +628,7 @@ pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     match action {
         Some("save") => app.save_set(),
         Some("export") => app.export_set_dialog(),
+        Some("new") => app.new_icon_dialog(),
         Some("add") => app.add_icon_dialog(),
         Some("remove") => app.remove_current_icon(),
         Some("close") => app.close_set(),
@@ -511,7 +641,6 @@ pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
 
 /// バリエーションの窓: 名前の一覧と、共通パラメータのうち別の値にするもの。Undo の対象外（共通にする・外すと同じ）。
 pub fn variants_window(app: &mut VectorMonApp, ctx: &egui::Context) {
-    use vmon_core::recipe::Num;
     use vmon_core::set::{Variant, check_variant_name};
     let Some(st) = app.set.as_mut().filter(|s| s.variants_open) else { return };
     let before = st.set.variants.clone();

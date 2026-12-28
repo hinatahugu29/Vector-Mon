@@ -130,6 +130,9 @@ impl VectorMonApp {
                 }
             }
         }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
+            self.keys_open = !self.keys_open;
+        }
         if esc {
             self.canvas.tool = crate::canvas::Tool::Select;
             self.canvas.drag = None;
@@ -152,13 +155,7 @@ impl VectorMonApp {
                 });
                 if ui.button("新規（空のレシピ）").clicked() {
                     ui.close();
-                    if !self.can_leave_set() {
-                        return;
-                    }
-                    self.set = None;
-                    self.replace_recipe(Recipe::default());
-                    self.path = None;
-                    self.dirty = false;
+                    self.go(files::Leave::New);
                 }
                 ui.separator();
                 if ui.button("開く...  Ctrl+O").clicked() {
@@ -178,6 +175,15 @@ impl VectorMonApp {
                     self.save(true);
                 }
                 ui.separator();
+                if ui
+                    .add_enabled(self.set.is_none(), egui::Button::new("今のレシピからセットを作る..."))
+                    .on_hover_text("開いているレシピを最初の 1 個にして、新しいアイコンセットのファイルを作ります。線幅や余白が共通の値になります")
+                    .on_disabled_hover_text("セットを開いています。閉じてから作ってください")
+                    .clicked()
+                {
+                    ui.close();
+                    self.create_set_dialog();
+                }
                 if ui.button("セットを開く...").clicked() {
                     ui.close();
                     if let Some(p) = rfd::FileDialog::new().add_filter("セット JSON", &["json"]).pick_file() {
@@ -263,6 +269,16 @@ impl VectorMonApp {
                 if ui.button("AI の返答を貼り付けて取り込む...").on_hover_text("クリップボードの返答（説明文やコードブロックが混ざっていても可）を読み、今のレシピとの違いを見て選んで取り込みます").clicked() {
                     ui.close();
                     self.paste_recipe();
+                }
+            });
+            ui.menu_button("ヘルプ", |ui| {
+                if ui.button("使い方（ブラウザーで開く）").on_hover_text(MANUAL_URL).clicked() {
+                    ui.close();
+                    ctx.open_url(egui::OpenUrl::new_tab(MANUAL_URL));
+                }
+                if ui.button("キーとマウスの一覧  F1").clicked() {
+                    ui.close();
+                    self.keys_open = true;
                 }
             });
 

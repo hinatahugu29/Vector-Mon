@@ -13,23 +13,11 @@ impl VectorMonApp {
         egui::Window::new("保存していない変更があります")
             .collapsible(false)
             .resizable(false)
+            // 開いているほかの窓に隠れないように、いちばん手前に出す
+            .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                let what = match &self.set {
-                    Some(st) => {
-                        let n = st.icon_dirty.iter().filter(|d| **d).count();
-                        let mut parts = Vec::new();
-                        if n > 0 {
-                            parts.push(format!("アイコン {n} 個"));
-                        }
-                        if st.set_dirty {
-                            parts.push("セットの共通の値".to_string());
-                        }
-                        format!("セットの{}に、保存していない変更があります。", parts.join("と"))
-                    }
-                    None => "開いているレシピに、保存していない変更があります。".into(),
-                };
-                ui.label(what);
+                ui.label(self.unsaved_text());
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.button("保存して閉じる").clicked() {
@@ -63,6 +51,88 @@ impl VectorMonApp {
         } else if cancel {
             self.close_dialog = false;
         }
+    }
+
+    /// 何が未保存かの説明。
+    fn unsaved_text(&self) -> String {
+        let Some(st) = &self.set else { return "開いているレシピに、保存していない変更があります。".into() };
+        let n = st.icon_dirty.iter().filter(|d| **d).count();
+        let mut parts = Vec::new();
+        if n > 0 {
+            parts.push(format!("アイコン {n} 個"));
+        }
+        if st.set_dirty {
+            parts.push("共通の値や一覧".to_string());
+        }
+        if parts.is_empty() {
+            return "開いている図形に、保存していない変更があります。".into();
+        }
+        format!("セットの{}に、保存していない変更があります。", parts.join("と"))
+    }
+
+    /// 別のものを開く前の確認の窓。
+    pub(crate) fn leave_window(&mut self, ctx: &egui::Context) {
+        let Some(to) = self.leave.clone() else { return };
+        egui::Window::new("別のものを開く前に")
+            .collapsible(false)
+            .resizable(false)
+            // 開いているほかの窓に隠れないように、いちばん手前に出す
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(self.unsaved_text());
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("保存して続ける").clicked() {
+                        self.save(false);
+                        self.leave_saved();
+                    }
+                    if ui.button("保存せずに続ける").on_hover_text("変更は捨てます（元に戻せません）").clicked() {
+                        self.leave = None;
+                        self.go_now(to);
+                    }
+                    if ui.button("やめる").clicked() {
+                        self.leave = None;
+                    }
+                });
+            });
+    }
+
+    /// 「保存して続ける」の続き。保存先を選ばなかった・書けなかったときは、移らずに残る。
+    pub(crate) fn leave_saved(&mut self) {
+        if let Some(to) = self.leave.take()
+            && !self.has_unsaved()
+        {
+            self.go_now(to);
+        }
+    }
+
+    /// キーとマウスの一覧の窓。中身は使い方（docs/manual.md）の章をそのまま使う。
+    pub(crate) fn keys_window(&mut self, ctx: &egui::Context) {
+        if !self.keys_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("キーとマウスの一覧").open(&mut open).default_pos([420.0, 80.0]).resizable(false).show(ctx, |ui| {
+            for (k, table) in key_tables().iter().enumerate() {
+                if k > 0 {
+                    ui.separator();
+                }
+                egui::Grid::new(("keys", k)).num_columns(2).spacing([24.0, 5.0]).show(ui, |ui| {
+                    for (row, [key, what]) in table.iter().enumerate() {
+                        if row == 0 {
+                            ui.label(RichText::new(key).color(COLOR_DIM).small());
+                            ui.label(RichText::new(what).color(COLOR_DIM).small());
+                        } else {
+                            ui.label(RichText::new(key).strong());
+                            ui.label(what);
+                        }
+                        ui.end_row();
+                    }
+                });
+            }
+        });
+        self.keys_open = open;
     }
 
     pub fn open_json_window(&mut self) {
@@ -448,4 +518,28 @@ fn review_pics(ui: &mut egui::Ui, p: &ReviewPics) {
             ui.colored_label(col, text);
         }
     });
+}
+
+/// 使い方の「キーとマウスの一覧」の章の表（1 行目は見出し）。
+pub(crate) fn key_tables() -> Vec<Vec<[String; 2]>> {
+    let chapter = MANUAL.lines().map(str::trim).skip_while(|l| !(l.starts_with("## ") && l.ends_with("キーとマウスの一覧"))).skip(1).take_while(|l| !l.starts_with("## "));
+    let mut out: Vec<Vec<[String; 2]>> = Vec::new();
+    let mut in_table = false;
+    for l in chapter {
+        let Some(row) = l.strip_prefix('|').and_then(|l| l.strip_suffix('|')) else {
+            in_table = false;
+            continue;
+        };
+        if row.starts_with("---") {
+            continue;
+        }
+        if !in_table {
+            out.push(Vec::new());
+            in_table = true;
+        }
+        if let Some((a, b)) = row.split_once('|') {
+            out.last_mut().unwrap().push([a.trim().to_string(), b.trim().to_string()]);
+        }
+    }
+    out
 }

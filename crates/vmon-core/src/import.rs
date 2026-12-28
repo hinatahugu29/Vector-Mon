@@ -752,7 +752,7 @@ fn valid_id(s: &str) -> bool {
 pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
     let toks = tokenize(text)?;
     let mut notes = Notes::default();
-    let mut recipe = Recipe { name: name.to_string(), parameters: Params(Vec::new()), ..Recipe::default() };
+    let mut recipe = Recipe { name: name.to_string(), canvas: Default::default(), parameters: Params(Vec::new()), ..Recipe::default() };
     // 各階層の (要素名, スタイル, 変換)
     let mut stack: Vec<(String, St, Tf)> = Vec::new();
     // 中身を読まない要素の深さ

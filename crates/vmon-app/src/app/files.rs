@@ -2,8 +2,53 @@
 
 use super::*;
 
+/// 今の編集をやめて、別のものへ移る操作（未保存の変更があれば、確かめてから行う）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Leave {
+    New,
+    Sample(usize),
+    /// レシピ・SVG・セットのどれか（中身で見分ける）。
+    Open(PathBuf),
+    OpenSet(PathBuf),
+    CloseSet,
+}
+
 impl VectorMonApp {
+    /// 別のものへ移る。未保存の変更があれば、移る前に確認の窓を出す。
+    pub fn go(&mut self, to: Leave) {
+        if self.has_unsaved() {
+            self.leave = Some(to);
+        } else {
+            self.go_now(to);
+        }
+    }
+
+    /// 確かめたあとの本体。開けなかったときは、今の編集をそのまま残す。
+    pub(crate) fn go_now(&mut self, to: Leave) {
+        match to {
+            Leave::New => {
+                self.set = None;
+                self.load_recipe_fresh(Recipe::default(), None);
+                self.set_status(true, "新しいレシピです");
+            }
+            Leave::Sample(i) => match Recipe::from_json_str(SAMPLES[i].1) {
+                Ok(r) => {
+                    self.set = None;
+                    self.load_recipe_fresh(r, None);
+                    self.set_status(true, format!("サンプル「{}」を開きました", SAMPLES[i].0));
+                }
+                Err(e) => self.set_status(false, e),
+            },
+            Leave::Open(p) => self.open_path_now(p),
+            Leave::OpenSet(p) => self.open_set_now(p),
+            Leave::CloseSet => self.close_set_now(),
+        }
+    }
+
     /// 履歴を区切ってレシピを開く（ファイル・セットのアイコンを開いたとき）。
+    ///
+    /// 前のレシピへ「元に戻す」で戻れると、保存先だけが新しいファイルのままになり、上書きしてしまう。
+    /// 開いたままの窓に残った前のレシピも、同じ理由で持ち越さない。
     pub fn load_recipe_fresh(&mut self, r: Recipe, path: Option<PathBuf>) {
         self.recipe = r;
         self.history = History::default();
@@ -11,43 +56,33 @@ impl VectorMonApp {
         self.selected = None;
         self.selected2 = None;
         self.canvas.drag = None;
+        self.canvas.node_sel = None;
+        self.canvas.cancel_drawing();
         self.path = path;
         self.dirty = false;
         self.canvas.reset_view();
         self.reevaluate();
+        self.review = None;
+        if self.json.open {
+            self.open_json_window();
+        }
+        // 次に起動したときに、今開いたものが出るようにする
+        self.touch_autosave();
     }
 
     pub fn load_sample(&mut self, i: usize) {
-        if !self.can_leave_set() {
-            return;
-        }
-        self.set = None;
-        match Recipe::from_json_str(SAMPLES[i].1) {
-            Ok(r) => {
-                self.replace_recipe(r);
-                self.path = None;
-                self.dirty = false;
-                self.canvas.reset_view();
-                self.set_status(true, format!("サンプル「{}」を開きました", SAMPLES[i].0));
-            }
-            Err(e) => self.set_status(false, e),
-        }
+        self.go(Leave::Sample(i));
     }
 
     /// SVG を読んで、保存していない新しいレシピにする（読めなかったものは「SVG の読み込み」の窓に出す）。
-    pub fn import_svg(&mut self, p: PathBuf) {
-        if !self.can_leave_set() {
-            return;
-        }
+    fn import_svg_now(&mut self, p: PathBuf) {
         let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| vmon_core::import::from_svg(&t, &name)) {
             Ok(im) => {
                 self.set = None;
                 let n = im.recipe.entities.len();
-                self.replace_recipe(im.recipe);
-                self.path = None;
+                self.load_recipe_fresh(im.recipe, None);
                 self.dirty = true;
-                self.canvas.reset_view();
                 let errs = self.ev.error_count();
                 self.set_status(
                     errs == 0,
@@ -61,7 +96,7 @@ impl VectorMonApp {
 
     pub fn import_svg_dialog(&mut self) {
         if let Some(p) = rfd::FileDialog::new().add_filter("SVG", &["svg"]).pick_file() {
-            self.import_svg(p);
+            self.open_path(p);
         }
     }
 
@@ -76,34 +111,32 @@ impl VectorMonApp {
     }
 
     pub fn open_path(&mut self, p: PathBuf) {
+        self.go(Leave::Open(p));
+    }
+
+    fn open_path_now(&mut self, p: PathBuf) {
         if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
-            self.import_svg(p);
+            self.import_svg_now(p);
             return;
         }
         if std::fs::read_to_string(&p).is_ok_and(|t| t.contains("\"vector-mon/set\"")) {
-            self.open_set(p);
+            self.open_set_now(p);
             return;
         }
-        if !self.can_leave_set() {
-            return;
-        }
-        self.set = None;
         match std::fs::read_to_string(&p)
             .map_err(|e| e.to_string())
             .and_then(|t| Recipe::from_ai_text(&t))
         {
             Ok(r) => {
                 let unknown = r.unknown_fields();
-                self.replace_recipe(r);
-                self.dirty = false;
+                self.set = None;
+                self.load_recipe_fresh(r, Some(p.clone()));
                 if unknown.is_empty() {
                     self.set_status(true, format!("{} を開きました", p.display()));
                 } else {
                     self.set_status(true, format!("{} を開きました。このアプリの知らない項目（{}）は、保存してもそのまま残します", p.display(), unknown.join("、")));
                 }
-                self.settings.last_path = Some(p.clone());
-                self.path = Some(p);
-                self.canvas.reset_view();
+                self.settings.last_path = Some(p);
             }
             Err(e) => self.set_status(false, format!("{} を開けません: {e}", p.display())),
         }
@@ -546,6 +579,9 @@ impl VectorMonApp {
             return;
         }
         // 単体のレシピ（またはセットが開けなかったとき）: 自動保存の中身をそのファイルのものとして戻す
+        if self.recipe != s.recipe {
+            self.load_recipe_fresh(s.recipe, None);
+        }
         self.path = s.path;
         self.dirty = s.dirty;
         if s.dirty {
@@ -569,10 +605,203 @@ mod tests {
         VectorMonApp::with_state(crate::storage::Settings::default(), r)
     }
 
+    /// テストごとの空のフォルダー（このテストが作った前回の残りだけを消す）。
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("vmon-app-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+    fn radius(a: &VectorMonApp) -> f64 {
+        a.ev.entities[0].as_ref().unwrap().value("r").unwrap()
+    }
+    fn set_radius(a: &mut VectorMonApp, v: f64) {
+        a.edit(None, |r| r.entities[0].r = Some(Num::lit(v)));
+    }
+    fn file(p: &std::path::Path) -> Recipe {
+        Recipe::from_json_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    }
+    /// 半径だけ違うレシピのファイルを作る。
+    fn icon(d: &std::path::Path, name: &str, r: f64) -> PathBuf {
+        let mut a = app();
+        set_radius(&mut a, r);
+        let p = d.join(name);
+        std::fs::write(&p, a.recipe.to_json_pretty()).unwrap();
+        p
+    }
+
+    #[test]
+    fn unsaved_work_is_kept_until_confirmed() {
+        let d = temp("leave");
+        let (pa, pb) = (icon(&d, "a.json", 3.0), icon(&d, "b.json", 4.0));
+        for to in [Leave::New, Leave::Sample(1), Leave::Open(pb.clone()), Leave::OpenSet(d.join("no.json"))] {
+            let mut a = app();
+            a.open_path(pa.clone());
+            assert!(a.leave.is_none() && !a.dirty);
+            set_radius(&mut a, 5.0);
+            a.go(to.clone());
+            assert_eq!(a.leave, Some(to.clone()), "確かめるまで移らない");
+            assert_eq!((radius(&a), a.path.clone(), a.dirty), (5.0, Some(pa.clone()), true));
+            // 保存できていないうちは「保存して続ける」でも移らない
+            a.leave_saved();
+            assert!(a.leave.is_none() && a.dirty);
+            assert_eq!(radius(&a), 5.0);
+        }
+        // 保存してから移る
+        let mut a = app();
+        a.open_path(pa.clone());
+        set_radius(&mut a, 5.0);
+        a.open_path(pb.clone());
+        a.save(false);
+        a.leave_saved();
+        assert_eq!((radius(&a), a.path.clone()), (4.0, Some(pb.clone())));
+        assert_eq!(file(&pa).entities[0].r, Some(Num::lit(5.0)));
+        // 開けないファイルなら、今の編集は残る
+        set_radius(&mut a, 6.0);
+        a.go_now(Leave::Open(d.join("none.json")));
+        a.go_now(Leave::OpenSet(d.join("none.json")));
+        assert_eq!((radius(&a), a.path.clone(), a.dirty), (6.0, Some(pb), true));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn undo_after_opening_never_reaches_the_previous_file() {
+        let d = temp("undo");
+        let (pa, pb) = (icon(&d, "a.json", 3.0), icon(&d, "b.json", 4.0));
+        let mut a = app();
+        a.open_path(pa);
+        a.open_json_window();
+        a.open_path(pb.clone());
+        assert!(!a.history.can_undo());
+        a.undo();
+        a.save(false);
+        assert_eq!(file(&pb).entities[0].r, Some(Num::lit(4.0)), "b が a の内容にならない");
+        assert_eq!(Recipe::from_json_str(&a.json.text).unwrap(), a.recipe, "開いたままの JSON の窓も新しいほうになる");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn starting_with_a_file_keeps_recovered_work() {
+        let d = temp("start");
+        let (pa, pb) = (icon(&d, "a.json", 3.0), icon(&d, "b.json", 4.0));
+        let mut old = app();
+        old.open_path(pa.clone());
+        set_radius(&mut old, 5.0);
+        // 落ちたあと、別のファイルを指定して起動
+        let mut a = app();
+        a.start(Some(old.session()), Some(pb.clone()));
+        assert_eq!((radius(&a), a.path.clone(), a.dirty), (5.0, Some(pa), true));
+        assert_eq!(a.leave, Some(Leave::Open(pb.clone())));
+        // 未保存の変更がなければ、そのまま開く
+        old.save(false);
+        let mut a = app();
+        a.start(Some(old.session()), Some(pb));
+        assert!(a.leave.is_none());
+        assert_eq!(radius(&a), 4.0);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn makes_a_set_and_icons_from_the_screen() {
+        let d = temp("newset");
+        let mut a = VectorMonApp::with_state(crate::storage::Settings::default(), Recipe::default());
+        let set = d.join("my-set.json");
+        a.create_set(set.clone());
+        assert!(a.set.is_none() && !set.exists(), "未保存のレシピからは作らない");
+        let first = d.join("first.json");
+        std::fs::write(&first, a.recipe.to_json_pretty()).unwrap();
+        a.open_path(first.clone());
+        a.create_set(first.clone());
+        assert!(a.set.is_none(), "あるファイルは上書きしない");
+        assert_eq!(file(&first), Recipe::default());
+        a.create_set(set.clone());
+        let st = a.set.as_ref().unwrap();
+        assert_eq!((st.set.name.as_str(), &st.set.icons[..], st.current), ("my-set", &["first.json".to_string()][..], Some(0)));
+        assert!(st.set.has_param("stroke_width") && st.set.has_param("padding"));
+        assert!(!a.has_unsaved());
+        a.edit(None, |r| r.parameters.get_mut("padding").unwrap().value = Num::lit(3.0));
+        assert_eq!(a.ev.padding, 3.0, "新しいレシピの余白は、共通の padding で変わる");
+
+        // 共通の値を足してから、新しいアイコンを作る
+        a.edit(None, |r| {
+            let mut p = r.parameters.0[0].clone();
+            p.name = "gap".into();
+            r.parameters.0.push(p);
+            r.canvas.width = Num::lit(16.0);
+        });
+        a.set_param_shared("gap", true);
+        let second = d.join("second.json");
+        a.new_icon(second.clone());
+        assert_eq!((a.path.clone(), a.recipe.name.as_str()), (Some(second.clone()), "second"));
+        assert!(a.recipe.parameters.get("gap").is_some());
+        assert_eq!(a.recipe.canvas.width, Num::lit(16.0));
+        a.edit(None, |r| r.parameters.get_mut("stroke_width").unwrap().value = Num::lit(1.5));
+        a.rename_set("わたしのセット");
+        // 同じファイルは 2 つ入らない・既にあるファイルは空にしない
+        a.new_icon(first.clone());
+        a.add_icon(first.clone());
+        assert_eq!(a.set.as_ref().unwrap().icons.len(), 2);
+        assert_eq!(a.path.clone(), Some(first.clone()));
+        a.save(false);
+        assert!(!a.has_unsaved());
+
+        // 開き直しても同じ。閉じるとファイルの内容の単体のレシピになる
+        a.open_set(set.clone());
+        let st = a.set.as_ref().unwrap();
+        assert_eq!((st.set.name.as_str(), st.icons.len()), ("わたしのセット", 2));
+        assert_eq!(a.recipe.parameters.get("stroke_width").unwrap().value, Num::lit(1.5), "共通の値が 1 個目にも届く");
+        a.edit(None, |r| r.name = "捨てる".into());
+        a.close_set();
+        assert_eq!(a.leave, Some(Leave::CloseSet));
+        a.go_now(Leave::CloseSet);
+        assert!(a.set.is_none() && !a.has_unsaved());
+        assert_eq!(a.recipe, file(&first));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_set_without_icons_does_not_swallow_drawings() {
+        let d = temp("empty");
+        let set = d.join("s.json");
+        std::fs::write(&set, vmon_core::set::IconSet::default().to_json_pretty()).unwrap();
+        let mut a = app();
+        a.open_set(set);
+        assert_eq!(a.recipe, Recipe::default(), "前のレシピは残さない");
+        a.edit(None, |r| r.name = "x".into());
+        a.save(false);
+        assert!(a.dirty, "書く先がないので、保存したことにしない");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn new_windows_and_name_fields_draw() {
+        let tables = super::super::windows::key_tables();
+        assert_eq!(tables.len(), 3, "使い方のキーの章の表");
+        assert!(tables.iter().all(|t| t.len() >= 3));
+        assert!(tables.iter().flatten().flatten().all(|c| !c.is_empty() && !c.contains(['[', '*', '`'])), "窓にそのまま出せる文だけ");
+        let mut a = app();
+        a.dirty = true;
+        a.go(Leave::New);
+        a.keys_open = true;
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                a.menu_bar(ui, &ctx);
+                crate::panels::left_panel(&mut a, ui, &ctx);
+                a.leave_window(&ctx);
+                a.keys_window(&ctx);
+            });
+            out.textures_delta.clear();
+        }
+        assert!(a.keys_open && a.leave.is_some());
+    }
+
     #[test]
     fn light_looks_check_never_waits() {
         let mut a = app();
         assert_eq!(a.looks().0.issues.len(), 1, "r 0.8 は団子");
+        // 前回が軽かったことにする（実際の時間は、ほかの処理で混んでいると延びる）
+        a.looks_cache.as_mut().unwrap().2 = Duration::ZERO;
         a.edit(None, |r| r.entities[0].r = Some(Num::lit(5.0)));
         let (rep, stale) = a.looks();
         assert!(!stale, "軽いレシピは編集の直後でもすぐ作り直す");

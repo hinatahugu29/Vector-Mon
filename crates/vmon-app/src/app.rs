@@ -17,11 +17,14 @@ use crate::panels;
 use crate::storage::{self, Settings};
 use crate::widgets::{COLOR_BAD, COLOR_DIM, COLOR_OK, COLOR_WARN, setup_style};
 
-mod files;
+pub(crate) mod files;
 mod menu;
 mod windows;
 
 pub const GUIDE: &str = include_str!("../../../docs/recipe-guide.md");
+/// 使い方の説明書（「キーとマウスの一覧」の窓に使う。全体は絵があるのでブラウザーで見る）。
+pub const MANUAL: &str = include_str!("../../../docs/manual.md");
+pub const MANUAL_URL: &str = "https://github.com/hinatahugu29/Vector-Mon/blob/main/docs/manual.md";
 
 /// 範囲の両端の点検を、最後の編集からこれだけ待ってから作り直す。
 pub const RANGES_WAIT: Duration = Duration::from_millis(300);
@@ -113,6 +116,10 @@ pub struct VectorMonApp {
     autosaved_dirty: bool,
     /// 未保存の変更があるまま閉じようとしたときの確認。
     close_dialog: bool,
+    /// 未保存の変更があるまま別のものを開こうとしたときの、行き先（確認の窓を出している間だけ Some）。
+    pub(crate) leave: Option<files::Leave>,
+    /// 「キーとマウスの一覧」の窓を開いているか。
+    pub keys_open: bool,
     allow_close: bool,
     last_title: String,
     pub new_param_name: String,
@@ -153,12 +160,21 @@ impl VectorMonApp {
             .map(|s| s.recipe.clone())
             .unwrap_or_else(|| Recipe::from_json_str(SAMPLES[0].1).unwrap_or_default());
         let mut app = Self::with_state(settings, recipe);
-        if let Some(p) = initial {
-            app.open_path(p);
-        } else if let Some(s) = session {
-            app.restore_session(s);
-        }
+        app.start(session, initial);
         app
+    }
+
+    /// 起動したとき: 自動保存とファイルの指定から、最初に開くものを決める。
+    pub(crate) fn start(&mut self, session: Option<storage::Session>, initial: Option<PathBuf>) {
+        // ファイルを指定して起動しても、落ちる前の未保存の変更があれば先に戻し、確かめてから開く
+        if let Some(s) = session
+            && (initial.is_none() || s.has_unsaved())
+        {
+            self.restore_session(s);
+        }
+        if let Some(p) = initial {
+            self.open_path(p);
+        }
     }
 
     /// 設定とレシピから作る（ファイルや自動保存は読まない。テストからも使う）。
@@ -188,6 +204,8 @@ impl VectorMonApp {
             autosave_due: None,
             autosaved_dirty: false,
             close_dialog: false,
+            leave: None,
+            keys_open: false,
             allow_close: false,
             last_title: String::new(),
             new_param_name: String::new(),
@@ -530,6 +548,7 @@ impl eframe::App for VectorMonApp {
         }
         self.flush_autosave(false);
         self.close_window(&ctx);
+        self.leave_window(&ctx);
         self.update_title(&ctx);
         // ドラッグ中・ホイールを回している間（0.6 秒）は 1 回の Undo にまとめる
         let wheeling = crate::widgets::last_wheel_edit(&ctx).is_some_and(|t| t.elapsed() < Duration::from_millis(600));
@@ -594,6 +613,7 @@ impl eframe::App for VectorMonApp {
         self.json_window(&ctx);
         self.review_window(&ctx);
         self.import_notes_window(&ctx);
+        self.keys_window(&ctx);
         self.ai_request_window(&ctx);
         self.text_path_window(&ctx);
         crate::setview::variants_window(self, &ctx);
