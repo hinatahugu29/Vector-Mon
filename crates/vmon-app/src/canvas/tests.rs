@@ -901,3 +901,47 @@ fn set_variants_show_in_bar_without_touching_the_recipe() {
     assert_eq!(app.recipe, recipe);
     assert!(!app.dirty && !app.set.as_ref().unwrap().any_dirty());
 }
+
+/// 使い方（docs/manual.md）の 3 章のとおりに作ると、書いてある形になる。
+#[test]
+fn manual_first_icon_works_as_written() {
+    let mut app = VectorMonApp::with_state(Settings::default(), Recipe::default());
+    for (tool, a, b) in [(Tool::Circle, p(12.0, 12.0), p(21.0, 12.0)), (Tool::Line, p(12.0, 8.0), p(12.0, 16.0)), (Tool::Line, p(8.0, 12.0), p(16.0, 12.0))] {
+        app.canvas.tool = tool;
+        drag(&mut app, a, b, false);
+        assert!(app.canvas.tool == Tool::Select);
+    }
+    let text = include_str!("../../../../docs/manual.md").replace("\r\n", "\n");
+    let json = text.split("```json\n").nth(1).unwrap().split("```").next().unwrap();
+    let want = Recipe::from_json_str(json).unwrap();
+    let ids: Vec<&str> = app.recipe.entities.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["circle1", "line1", "line2"]);
+    let ev = vmon_core::evaluate(&want);
+    for (i, e) in want.entities.iter().enumerate() {
+        for k in e.field_keys() {
+            assert_eq!(app.ev.entities[i].as_ref().unwrap().value(&k), ev.entities[i].as_ref().unwrap().value(&k), "{}.{k}", e.id);
+        }
+    }
+}
+
+/// 揃えた図形をドラッグしても（ドラッグ後に拘束を解く）、相手は大きさを変えずに位置だけついてくる。
+#[test]
+fn dragging_an_aligned_shape_moves_the_others_without_resizing() {
+    for id in ["box", "dot"] {
+        let mut app = app_with(
+            r#"{ "id": "box", "type": "rect", "x": 4, "y": 4, "w": 6, "h": 4 },
+               { "id": "dot", "type": "circle", "cx": 9, "cy": 12, "r": 2 },
+               { "id": "bar", "type": "line", "x1": 5, "y1": 19, "x2": 18, "y2": 19 }"#,
+        );
+        app.settings.object_snap = false;
+        app.align_shapes(&[0, 1, 2], vmon_core::align::Edge::Left);
+        assert!(app.settings.auto_solve);
+        let i = app.recipe.entity_index(id).unwrap();
+        app.set_selection(&[i], None);
+        let from = if id == "box" { p(7.0, 4.0) } else { p(6.0, 10.0) };
+        drag(&mut app, from, p(from.x + 2.0, from.y), false);
+        let v = |i: usize, k: &str| app.ev.entities[i].as_ref().unwrap().value(k).unwrap();
+        let got = [v(0, "x"), v(0, "w"), v(1, "cx"), v(1, "r"), v(2, "x1"), v(2, "x2")];
+        assert_eq!(got, [6.0, 6.0, 8.0, 2.0, 6.0, 19.0], "{id} を動かしたとき");
+    }
+}

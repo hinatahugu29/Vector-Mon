@@ -6,7 +6,7 @@ Vector-Mon の作業を、次の人（人でも AI でも）が続けられる�
 ## 1. いまの状態
 
 - ブランチは `main` だけ。`origin` は GitHub の hinatahugu29/Vector-Mon。
-- `cargo test --workspace` は 198 件すべて通る。`cargo clippy --workspace --all-targets` の警告は 0。
+- `cargo test --workspace` は 201 件すべて通る。`cargo clippy --workspace --all-targets` の警告は 0。
 - リリースビルド（`target\release\vector-mon.exe`・`vector-mon-cli.exe`）は最後のコードで作り直してある。
 - CLI の `check --strict` は `examples/recipes/` のすべてと、`set examples/sets/essentials.json --strict`（20 アイコン）で通る。
 - リポジトリ直下の `agent-work-log.json` は、この作業で作ったものではない。中身には触れず、コミットもしていない。
@@ -23,6 +23,7 @@ Vector-Mon の作業を、次の人（人でも AI でも）が続けられる�
 ## 3. 読む順番
 
 1. [README.md](../README.md): できること・操作・CLI・MCP の一覧。
+   使う人向けの説明書は [docs/manual.md](manual.md)。画面の名前や操作を変えたら、ここも直す（3 章の手順と見本のレシピは `canvas/tests.rs` が確かめる）。
 2. [docs/design.md](design.md): 設計と、判断の理由。最近の判断は「6.9 ロードマップの第 1 段階」「6.10 揃える・バリエーション・型定義」と「AI の返答の取り込み」の節。
 3. [docs/roadmap.md](roadmap.md): 外から出た機能の整理（10 項目）。すべて [x] で、入れなかった部分は注記にある。
 4. [docs/manual-check.md](manual-check.md): 画面で確かめる手順書。□ が依頼主の確認待ち。
@@ -87,7 +88,7 @@ Vector-Mon の作業を、次の人（人でも AI でも）が続けられる�
 
 - 12 キーライン: 12-4（書き出しに入らない）・12-5（開き直しても残る）が未。
 - 13 線形配列: 13-2〜13-5 が未（タスクバーのメニューに画面を取られて止めた）。
-- 15 揃える・バリエーション・型定義: すべて未（自動テストと CLI では確かめてある）。
+- 15 揃える・バリエーション・型定義: 操作はすべて未（自動テストと CLI では確かめてある。欄と窓の見た目だけは、説明書の絵を撮るときに見た）。
 - 14 前後比較: 14-4（拘束の数が赤くなる）・14-5（キャンバスの大きさが変わる）が未。どちらも自動テストでは確かめてある。
 
 ## 8. 知っておくとよいこと

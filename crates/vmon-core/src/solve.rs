@@ -143,8 +143,45 @@ pub(crate) fn solve_linear(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<
 }
 
 /// 拘束を満たすように数値の寸法を動かす。`pinned` は動かさない項目（ドラッグ中の点など）。
+///
+/// 端を揃える拘束（`a.left` と `b.left` など）は、先に図形の平行移動で直す（大きさを変えないため）。
+/// それで全体が解けないときは、元の値から解き直す。
 pub fn solve(recipe: &mut Recipe, pinned: &[Var]) -> SolveReport {
+    let fixed: Vec<usize> = pinned.iter().map(|v| v.0).collect();
+    let mut trial = recipe.clone();
+    if crate::align::restore_edges(&mut trial, &fixed) {
+        let before = worst_residual(recipe);
+        let mut rep = solve_inner(&mut trial, pinned, true);
+        if rep.solved {
+            rep.before = before;
+            rep.changed = changes(recipe, &trial);
+            rep.message = format!("拘束を満たしました（{} 個の値を変更）", rep.changed.len());
+            *recipe = trial;
+            return rep;
+        }
+    }
     solve_inner(recipe, pinned, true)
+}
+
+/// 判定できる拘束の残差の最大。
+fn worst_residual(recipe: &Recipe) -> f64 {
+    let mut ctx = Ctx::new(recipe);
+    recipe.constraints.iter().filter_map(|c| residuals(c, &mut ctx).ok()).map(|r| max_abs(&r)).fold(0.0, f64::max)
+}
+
+/// 2 つのレシピで違う数値の項目。
+fn changes(old: &Recipe, new: &Recipe) -> Vec<(usize, String, f64, f64)> {
+    let mut v = Vec::new();
+    for (i, (a, b)) in old.entities.iter().zip(&new.entities).enumerate() {
+        for k in b.field_keys() {
+            if let (Some(Num::Lit(x)), Some(Num::Lit(y))) = (a.field(&k), b.field(&k))
+                && (x - y).abs() > 1e-9
+            {
+                v.push((i, k, *x, *y));
+            }
+        }
+    }
+    v
 }
 
 fn solve_inner(recipe: &mut Recipe, pinned: &[Var], nice: bool) -> SolveReport {

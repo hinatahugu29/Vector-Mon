@@ -341,7 +341,8 @@ pub fn set_bar(app: &mut VectorMonApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     let Some(st) = &mut app.set else { return };
     let mut open: Option<usize> = None;
     let mut action: Option<&str> = None;
-    ui.horizontal(|ui| {
+    // 窓の幅に入りきらないときは折り返す（右の端のボタンが押せなくならないように）
+    ui.horizontal_wrapped(|ui| {
         let name = if st.set.name.is_empty() { "セット" } else { st.set.name.as_str() };
         ui.label(RichText::new(format!("{name}{}", if st.any_dirty() { " *" } else { "" })).strong());
         let made: Vec<&Thumb> = st.thumbs.iter().flatten().collect();
@@ -516,7 +517,7 @@ pub fn variants_window(app: &mut VectorMonApp, ctx: &egui::Context) {
     let before = st.set.variants.clone();
     let mut open = true;
     let mut error = None;
-    egui::Window::new("バリエーション").open(&mut open).default_width(360.0).show(ctx, |ui| {
+    egui::Window::new("バリエーション").open(&mut open).default_pos([460.0, 120.0]).default_width(360.0).show(ctx, |ui| {
         ui.label(RichText::new("印を付けた共通パラメータだけを、その値にします。印のないものは共通の値のままです。").color(COLOR_DIM).small());
         if st.set.parameters.0.is_empty() {
             ui.label("共通パラメータがありません。パラメータ欄の「共通に」で作ります。");

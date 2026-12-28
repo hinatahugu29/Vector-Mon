@@ -564,7 +564,8 @@ impl eframe::App for VectorMonApp {
             egui::ScrollArea::vertical().show(ui, |ui| panels::right_panel(self, ui, &ctx));
         });
         egui::Panel::top("tools").show(ui, |ui| {
-            ui.horizontal(|ui| {
+            // 既定の窓の幅でも全部のツールが見えるように折り返す
+            ui.horizontal_wrapped(|ui| {
                 for (tool, label, key) in crate::canvas::Tool::ALL {
                     let r = ui.selectable_label(self.canvas.tool == tool, format!("{label} ({key})"));
                     if r.clicked() {

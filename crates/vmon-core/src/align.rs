@@ -198,6 +198,67 @@ fn align_one(recipe: &mut Recipe, base: usize, i: usize, edge: Edge, as_expr: bo
     Ok(())
 }
 
+/// 拘束が「端どうしが同じ」（`a.left` と `b.left` など、どちらも端か中央）なら、(a の図形, 端, b の図形, 端)。
+fn edge_pair(recipe: &Recipe, c: &Constraint) -> Option<[(usize, Edge); 2]> {
+    if c.kind != "equal" || !c.enabled {
+        return None;
+    }
+    let side = |r: Option<&str>| {
+        let (id, prop) = r?.split_once('.')?;
+        Some((recipe.entity_index(id)?, Edge::from_prop(prop)?))
+    };
+    let (a, b) = (side(c.a.as_deref())?, side(c.b.as_deref())?);
+    (a.0 != b.0 && a.1.is_x() == b.1.is_x()).then_some([a, b])
+}
+
+/// 崩れた「端どうしが同じ」の拘束を、図形の平行移動だけで直す（ソルバーの前に使う）。動かしたら true。
+///
+/// ソルバーは `right = x + w` のような値を、位置と大きさの両方を動かして合わせてしまうため。
+/// `fixed` の図形は動かさず、そこから拘束をたどって順に合わせる。どちらでもよければ a を基準に b を動かす。
+pub(crate) fn restore_edges(recipe: &mut Recipe, fixed: &[usize]) -> bool {
+    let mut settled: std::collections::HashSet<(usize, bool)> = fixed.iter().flat_map(|&i| [(i, true), (i, false)]).collect();
+    let mut moved = false;
+    loop {
+        // 崩れている組のうち、片方がもう決まっているものを先に
+        let mut next: Option<(usize, usize, bool, f64)> = None;
+        for c in &recipe.constraints {
+            let Some([a, b]) = edge_pair(recipe, c) else { continue };
+            let is_x = a.1.is_x();
+            let (Ok(va), Ok(vb)) = (scalar(recipe, a.0, a.1), scalar(recipe, b.0, b.1)) else { continue };
+            if (va - vb).abs() <= TOLERANCE {
+                continue;
+            }
+            let free = |i: usize| !settled.contains(&(i, is_x)) && free_keys(recipe, i, is_x).is_ok();
+            // (動かさない図形, 動かす図形, 動き)
+            let (base, target, d) = match (free(a.0), free(b.0)) {
+                (_, true) => (a.0, b.0, va - vb),
+                (true, _) => (b.0, a.0, vb - va),
+                _ => continue,
+            };
+            let anchored = settled.contains(&(base, is_x));
+            if anchored || next.is_none() {
+                next = Some((base, target, is_x, d));
+            }
+            if anchored {
+                break;
+            }
+        }
+        let Some((base, target, is_x, d)) = next else { return moved };
+        let ev = evaluate(recipe);
+        if let (Ok(keys), Some(Ok(ee))) = (free_keys(recipe, target, is_x), ev.entities.get(target)) {
+            for k in keys {
+                if let Some(v) = ee.value(&k) {
+                    recipe.entities[target].set_field(&k, Num::lit(v + d));
+                    moved = true;
+                }
+            }
+        }
+        // 1 回ごとに必ず 1 つ以上が決まるので、終わる
+        settled.insert((base, is_x));
+        settled.insert((target, is_x));
+    }
+}
+
 /// 3 つ以上の図形を、横（`horizontal`）か縦に等間隔に並べる。
 ///
 /// いちばん手前の図形はそのまま、間隔を新しいパラメータにして、残りを「前の図形の端 + 間隔」の式にする。

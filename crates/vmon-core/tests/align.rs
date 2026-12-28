@@ -93,6 +93,38 @@ fn aligned_expressions_follow_the_base_and_sizes() {
 }
 
 #[test]
+fn solving_moves_aligned_shapes_without_resizing() {
+    use vmon_core::solve::solve;
+    for edge in Edge::ALL {
+        let mut r = recipe(SHAPES);
+        align(&mut r, &[0, 1, 2, 3, 4, 5, 6], edge, false);
+        // 上下も左右も、途中の図形（鎖の先）も動かしてから解く
+        let sizes = |r: &Recipe| -> Vec<f64> {
+            r.entities.iter().flat_map(|e| [at(r, &e.id, "right") - at(r, &e.id, "left"), at(r, &e.id, "bottom") - at(r, &e.id, "top")]).collect()
+        };
+        for (i, k) in [(0, "x"), (0, "y"), (1, "cx"), (1, "cy")] {
+            let mut m = r.clone();
+            let v = m.entities[i].field(k).cloned().unwrap();
+            let Num::Lit(v) = v else { panic!() };
+            m.entities[i].set_field(k, Num::Lit(v + 1.5));
+            let rep = solve(&mut m, &[(i, k.to_string())]);
+            assert!(rep.solved && satisfied(&m), "{edge:?} {i}.{k}: {}", rep.message);
+            assert_eq!(m.entities[i].field(k), Some(&Num::Lit(v + 1.5)), "動かした図形はそのまま");
+            assert!(sizes(&m).iter().zip(sizes(&r)).all(|(a, b)| close(*a, b)), "{edge:?} {i}.{k}");
+        }
+    }
+    // 両方とも動かせない（式と lock）なら、解けずにそのまま
+    let mut r = recipe(
+        r#"{ "id": "a", "type": "circle", "cx": "$cx", "cy": 4, "r": 2, "lock": ["r"] },
+           { "id": "b", "type": "circle", "cx": 5, "cy": 9, "r": 2, "lock": ["cx", "r", "cy"] }"#,
+    );
+    r.constraints = serde_json::from_str(r#"[{ "type": "equal", "a": "a.left", "b": "b.left" }]"#).unwrap();
+    let before = r.clone();
+    assert!(!solve(&mut r, &[]).solved);
+    assert_eq!(r, before);
+}
+
+#[test]
 fn align_skips_what_it_cannot_move() {
     let mut r = recipe(
         r#"{ "id": "a", "type": "rect", "x": 2, "y": 2, "w": 4, "h": 4 },
