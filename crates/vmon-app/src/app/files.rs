@@ -98,13 +98,13 @@ impl VectorMonApp {
     }
 
     pub fn import_svg_dialog(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("SVG", &["svg"]).pick_file() {
+        if let Some(p) = crate::dialog::file_dialog().add_filter("SVG", &["svg"]).pick_file() {
             self.open_path(p);
         }
     }
 
     pub fn open_dialog(&mut self) {
-        if let Some(p) = rfd::FileDialog::new()
+        if let Some(p) = crate::dialog::file_dialog()
             .add_filter("レシピ JSON", &["json"])
             .add_filter("SVG（下書きとして読み込む）", &["svg"])
             .pick_file()
@@ -184,7 +184,7 @@ impl VectorMonApp {
                 return;
             }
             // セットの中で「名前を付けて保存」: セットの値を当てた単体のレシピとして書き出す（セットはそのまま）
-            if let Some(p) = rfd::FileDialog::new().add_filter("レシピ JSON", &["json"]).set_file_name(format!("{}.json", file_stem(&self.recipe))).save_file() {
+            if let Some(p) = crate::dialog::file_dialog().add_filter("レシピ JSON", &["json"]).set_file_name(format!("{}.json", file_stem(&self.recipe))).save_file() {
                 match write_atomic(&p, self.recipe.to_json_pretty().as_bytes()) {
                     Ok(()) => self.set_status(true, format!("単体のレシピとして保存しました: {}", p.display())),
                     Err(e) => self.set_status(false, format!("保存できません: {e}")),
@@ -194,7 +194,7 @@ impl VectorMonApp {
         }
         let path = match (&self.path, save_as) {
             (Some(p), false) => Some(p.clone()),
-            _ => rfd::FileDialog::new()
+            _ => crate::dialog::file_dialog()
                 .add_filter("レシピ JSON", &["json"])
                 .set_file_name(format!("{}.json", file_stem(&self.recipe)))
                 .save_file(),
@@ -213,7 +213,7 @@ impl VectorMonApp {
     }
 
     pub fn export_svg(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = crate::dialog::file_dialog()
             .add_filter("SVG", &["svg"])
             .set_file_name(format!("{}.svg", file_stem(&self.recipe)))
             .save_file()
@@ -285,7 +285,7 @@ impl VectorMonApp {
     }
 
     pub fn export_outline_svg(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = crate::dialog::file_dialog()
             .add_filter("SVG", &["svg"])
             .set_file_name(format!("{}-outline.svg", file_stem(&self.recipe)))
             .save_file()
@@ -463,7 +463,7 @@ impl VectorMonApp {
     }
 
     pub fn export_png(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = crate::dialog::file_dialog()
             .add_filter("PNG", &["png"])
             .set_file_name(format!("{}.png", file_stem(&self.recipe)))
             .save_file()
@@ -595,6 +595,21 @@ impl VectorMonApp {
                 current: st.current,
             }),
         }
+    }
+
+    /// 変更を捨てて閉じるときの自動保存: 次の起動で、捨てた変更を戻さない。
+    /// ファイルがあれば開き直すだけにし、まだファイルのないレシピは、開いたときの内容（なければ空）にする。
+    pub(crate) fn discarded_session(&self) -> storage::Session {
+        let mut s = self.session();
+        s.dirty = false;
+        match &mut s.set {
+            Some(ss) => {
+                ss.set = None;
+                ss.icons.clear();
+            }
+            None => s.recipe = self.saved.clone().unwrap_or_default(),
+        }
+        s
     }
 
     /// 未保存の変更があるか（開いているレシピか、セットのどこか）。
@@ -737,6 +752,28 @@ mod tests {
         a.edit(None, |r| r.name = "x".into());
         a.undo();
         assert!(a.dirty);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn discarded_changes_do_not_come_back() {
+        // まだファイルのないレシピ: 開いたときの内容に戻る
+        let mut a = app();
+        set_radius(&mut a, 5.0);
+        let mut b = app();
+        set_radius(&mut b, 7.0);
+        b.start(Some(a.discarded_session()), None);
+        assert_eq!((radius(&b), b.dirty), (0.8, false));
+        // SVG の読み込みなど、どこにも保存していない内容を捨てたら、空になる
+        a.saved = None;
+        b.start(Some(a.discarded_session()), None);
+        assert!(b.recipe.entities.is_empty() && !b.dirty);
+        // ファイルがあれば、ファイルの内容になる
+        let d = temp("discard");
+        a.go_now(Leave::Open(icon(&d, "a.json", 3.0)));
+        set_radius(&mut a, 5.0);
+        b.start(Some(a.discarded_session()), None);
+        assert_eq!((radius(&b), b.dirty), (3.0, false));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

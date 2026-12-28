@@ -156,6 +156,7 @@ pub struct VectorMonApp {
 impl VectorMonApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
         setup_style(&cc.egui_ctx);
+        crate::dialog::set_owner(cc);
         let settings = Settings::load();
         let session = storage::load_session();
         let recipe = session

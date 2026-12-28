@@ -3,6 +3,8 @@
 
 mod app;
 mod canvas;
+mod dialog;
+mod gpu;
 mod panels;
 mod setview;
 mod style_ui;
@@ -24,6 +26,7 @@ fn main() -> eframe::Result<()> {
         .with_min_inner_size([900.0, 600.0]);
     let options = eframe::NativeOptions {
         viewport,
+        wgpu_options: gpu::options(),
         ..Default::default()
     };
     eframe::run_native(

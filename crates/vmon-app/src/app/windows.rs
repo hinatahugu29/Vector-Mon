@@ -29,14 +29,7 @@ impl VectorMonApp {
                     }
                     if ui.button("保存せずに閉じる").on_hover_text("変更は捨てます（次に開くときはファイルの内容になります）").clicked() {
                         close = true;
-                        // 捨てた変更を次の起動で戻さないよう、「ファイルを開き直す」だけの自動保存にする
-                        let mut s = self.session();
-                        s.dirty = false;
-                        if let Some(ss) = &mut s.set {
-                            ss.set = None;
-                            ss.icons.clear();
-                        }
-                        storage::save_session(&s);
+                        storage::save_session(&self.discarded_session());
                         self.autosave_due = None;
                     }
                     if ui.button("やめる").clicked() {
@@ -227,7 +220,7 @@ impl VectorMonApp {
                 let name = self.settings.text_font.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
                 ui.label(egui::RichText::new(name.unwrap_or_else(|| "（まだ選んでいません）".into())).strong());
                 if ui.button("選ぶ...").clicked() {
-                    let mut d = rfd::FileDialog::new().add_filter("フォント", &["ttf", "otf", "ttc", "otc"]);
+                    let mut d = crate::dialog::file_dialog().add_filter("フォント", &["ttf", "otf", "ttc", "otc"]);
                     // （C:\Windows\Fonts は選択画面で中が見えないことがあるので、初めは決めない）
                     if let Some(dir) = self.settings.text_font.as_ref().and_then(|p| p.parent()) {
                         d = d.set_directory(dir);

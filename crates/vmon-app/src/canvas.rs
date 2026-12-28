@@ -488,13 +488,15 @@ pub fn show_canvas(app: &mut VectorMonApp, ui: &mut egui::Ui) {
         if h.locked.len() < h.keys.len() && h.keys.len() == 2 {
             tip.push_str("\nCtrl+ドラッグで縦・横・45° だけに動かす");
         }
-        painter.text(
-            view.to_screen(h.pos) + vec2(10.0, -10.0),
-            egui::Align2::LEFT_BOTTOM,
-            tip,
-            egui::FontId::proportional(12.0),
-            Color32::from_rgb(226, 232, 240),
-        );
+        // 明るいキャンバスの上でも、図形の上でも読めるように、下地を敷く
+        let text = painter.layout_no_wrap(tip, egui::FontId::proportional(12.0), Color32::from_rgb(226, 232, 240));
+        let pad = vec2(6.0, 4.0);
+        let size = text.size() + pad * 2.0;
+        let at = view.to_screen(h.pos) + vec2(10.0, -10.0 - size.y);
+        // 端の点でも切れないように、キャンバスの欄の中へ寄せる
+        let at = pos2(at.x.min(rect.max.x - size.x).max(rect.min.x), at.y.max(rect.min.y));
+        painter.rect_filled(Rect::from_min_size(at, size), 4.0, Color32::from_rgba_unmultiplied(24, 27, 34, 235));
+        painter.galley(at + pad, text, Color32::WHITE);
     }
 
     draw_in_progress(app, ui, rect, &painter, &view, tol);

@@ -104,7 +104,34 @@ struct St {
     width: Option<f64>,
     cap: Option<String>,
     join: Option<String>,
+    /// `opacity`（親の分を掛け合わせたもの）。
     opacity: Option<f64>,
+    /// `fill-opacity`・`stroke-opacity`（親から受け継ぎ、書けば置き換わる）。
+    fill_opacity: Option<f64>,
+    stroke_opacity: Option<f64>,
+}
+
+impl St {
+    /// レシピの不透明度（線と塗りで 1 つ）にまとめる。2 つ目は、線と塗りで違うため片方を捨てたか。
+    fn alpha(&self) -> (Option<f64>, bool) {
+        if self.opacity.is_none() && self.fill_opacity.is_none() && self.stroke_opacity.is_none() {
+            return (None, false);
+        }
+        let on = |c: &Option<String>| c.as_deref().is_some_and(|c| c != "none");
+        let (f, s) = (self.fill_opacity.unwrap_or(1.0), self.stroke_opacity.unwrap_or(1.0));
+        let (part, lost) = match (on(&self.fill), on(&self.stroke)) {
+            (true, false) => (f, false),
+            (false, _) => (s, false),
+            (true, true) => (s, (f - s).abs() > 1e-9),
+        };
+        (Some(self.opacity.unwrap_or(1.0) * part), lost)
+    }
+}
+
+/// 不透明度（0〜1 の数か、百分率）。
+fn alpha_value(v: &str) -> Option<f64> {
+    let o = *numbers(v).first()?;
+    Some((if v.trim_end().ends_with('%') { o / 100.0 } else { o }).clamp(0.0, 1.0))
 }
 
 /// アフィン変換（x' = a·x + c·y + e、y' = b·x + d·y + f。SVG の matrix と同じ並び）。
@@ -279,6 +306,8 @@ fn apply_style(base: &St, attrs: &BTreeMap<String, String>, notes: &mut Notes) -
             }
         }
     }
+    // 同じ要素に属性と style の両方で書いてあれば、後の style だけが効く
+    let mut own = None;
     for (k, v) in decl {
         match k.as_str() {
             "fill" => {
@@ -300,15 +329,16 @@ fn apply_style(base: &St, attrs: &BTreeMap<String, String>, notes: &mut Notes) -
             "stroke-width" => st.width = numbers(&v).first().copied(),
             "stroke-linecap" => st.cap = Some(v),
             "stroke-linejoin" => st.join = Some(if v == "miter-clip" || v == "arcs" { "miter".into() } else { v }),
-            "opacity" | "fill-opacity" | "stroke-opacity" => {
-                if let Some(o) = numbers(&v).first() {
-                    st.opacity = Some(st.opacity.unwrap_or(1.0) * o);
-                }
-            }
+            "opacity" => own = alpha_value(&v).or(own),
+            "fill-opacity" => st.fill_opacity = alpha_value(&v).or(st.fill_opacity),
+            "stroke-opacity" => st.stroke_opacity = alpha_value(&v).or(st.stroke_opacity),
             "fill-rule" if v == "evenodd" => notes.add("fill-rule=\"evenodd\" は扱えないので、穴が塗られることがあります".into()),
             "mask" | "clip-path" | "filter" => notes.add(format!("{k} は読み込みません")),
             _ => {}
         }
+    }
+    if let Some(o) = own {
+        st.opacity = Some(st.opacity.unwrap_or(1.0) * o);
     }
     st
 }
@@ -828,7 +858,7 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
                     width: st.width.or(Some(1.0)),
                     cap: st.cap.clone().or(Some("butt".into())),
                     join: st.join.clone().or(Some("miter".into())),
-                    opacity: st.opacity,
+                    ..st.clone()
                 };
                 recipe.style = Style {
                     fill: full.fill.clone(),
@@ -836,7 +866,7 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
                     stroke_width: full.width.map(r2),
                     cap: full.cap.clone(),
                     join: full.join.clone(),
-                    opacity: full.opacity.map(r2),
+                    opacity: full.alpha().0.map(r2),
                     extra: Default::default(),
                 };
                 root = Some(full.clone());
@@ -1051,13 +1081,17 @@ pub fn from_svg(text: &str, name: &str) -> Result<Imported, String> {
             _ => {}
         }
         // スタイル: 既定と違うところだけ
+        let (alpha, lost) = st.alpha();
+        if lost {
+            notes.add("線と塗りで違う不透明度は、線のほうに合わせました".into());
+        }
         let es = Style {
             fill: st.fill.clone().filter(|f| Some(f) != rs.fill.as_ref()),
             stroke: st.stroke.clone().filter(|f| Some(f) != rs.stroke.as_ref()),
             stroke_width: st.width.map(|w| w * scale).filter(|w| Some(*w) != rs.width).map(r2),
             cap: st.cap.clone().filter(|f| Some(f) != rs.cap.as_ref()),
             join: st.join.clone().filter(|f| Some(f) != rs.join.as_ref()),
-            opacity: st.opacity.filter(|o| Some(*o) != rs.opacity).map(r2),
+            opacity: alpha.filter(|o| Some(*o) != rs.alpha().0).map(r2),
             extra: Default::default(),
         };
         let n = ents.len();

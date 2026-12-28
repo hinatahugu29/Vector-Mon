@@ -254,12 +254,20 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ("pad", "キャンバスの余白（canvas.padding）"),
 ];
 
+/// 参照（`$名前`・`@図形.項目`）をたどる深さの上限。深すぎるとスタックがあふれて、エラーにもできずに落ちる。
+const MAX_DEPTH: usize = 100;
+/// 複製を含む描画要素の上限（1 つの図形を 360 個並べるのは余裕、配列の重ねすぎは止める）。
+const MAX_SCENE: usize = 2000;
+/// 線幅の上限（キャンバスの上限 4096 より十分大きい値。桁外れの太さは描画が止まる）。
+const MAX_WIDTH: f64 = 10_000.0;
+
 /// 評価中の状態。拘束の判定からも使う。
 pub struct Ctx<'r> {
     pub recipe: &'r Recipe,
     syms: HashMap<String, SymState>,
     ents: Vec<EntState>,
     ids: HashMap<&'r str, usize>,
+    depth: usize,
 }
 
 struct EnvAdapter<'a, 'r> {
@@ -292,10 +300,21 @@ impl<'r> Ctx<'r> {
             syms: HashMap::new(),
             ents: recipe.entities.iter().map(|_| EntState::NotYet).collect(),
             ids,
+            depth: 0,
         }
     }
 
     pub fn eval_num(&mut self, num: &Num, allow_refs: bool) -> Result<f64, String> {
+        if self.depth >= MAX_DEPTH {
+            return Err(format!("参照が深すぎます（たどれるのは {MAX_DEPTH} 段まで）"));
+        }
+        self.depth += 1;
+        let r = self.eval_num_inner(num, allow_refs);
+        self.depth -= 1;
+        r
+    }
+
+    fn eval_num_inner(&mut self, num: &Num, allow_refs: bool) -> Result<f64, String> {
         match num {
             Num::Lit(v) => {
                 if v.is_finite() {
@@ -712,6 +731,9 @@ impl Ctx<'_> {
             if s.width < 0.0 {
                 return Err("stroke_width が負の数です".into());
             }
+            if s.width > MAX_WIDTH {
+                return Err(format!("stroke_width は {MAX_WIDTH} 以下にしてください"));
+            }
         }
         if let Some(n) = over.opacity.as_ref().or(base.opacity.as_ref()) {
             let o = self.eval_num(n, true).map_err(|m| format!("opacity: {m}"))?;
@@ -963,6 +985,14 @@ pub fn evaluate(recipe: &Recipe) -> Evaluation {
                 });
                 gap = 0.0;
             }
+            if gap > MAX_WIDTH {
+                diags.push(Diagnostic {
+                    level: Level::Error,
+                    place: format!("{place}.gap"),
+                    message: format!("gap は {MAX_WIDTH} 以下にしてください（0 として扱います）"),
+                });
+                gap = 0.0;
+            }
             let shapes: Vec<CutShape> = scene
                 .iter()
                 .filter(|it| cutter_set.contains(&it.entity))
@@ -1103,6 +1133,15 @@ pub fn evaluate(recipe: &Recipe) -> Evaluation {
             .filter(|it| it.targeted_by(&targets))
             .cloned()
             .collect();
+        let total = scene.len() + sources.len() * transforms.len();
+        if total > MAX_SCENE {
+            diags.push(Diagnostic {
+                level: Level::Error,
+                place: place.clone(),
+                message: format!("複製が多すぎるので、何もしません（全部で {total} 個になります。上限は {MAX_SCENE} 個）"),
+            });
+            continue;
+        }
         for t in transforms {
             for s in &sources {
                 scene.push(SceneItem {

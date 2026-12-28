@@ -713,6 +713,9 @@ fn ranges_check(app: &mut VectorMonApp, ui: &mut egui::Ui, rep: vmon_core::range
 }
 
 fn looks_check(app: &mut VectorMonApp, ui: &mut egui::Ui, rep: vmon_core::looks::LookReport, stale: bool) {
+    if rep.pairs_skipped {
+        ui.label(RichText::new(vmon_core::looks::PAIRS_SKIPPED).color(COLOR_DIM).small());
+    }
     let status = if rep.issues.is_empty() { "崩れて見える形なし".to_string() } else { format!("気になる形 {}", rep.issues.len()) };
     let status = if stale { format!("{status}（作り直し待ち）") } else { status };
     let hover = "線幅の分の太さまで含めて、団子（線だけの小さい円）・キャンバスからのはみ出し・線のくっつき・浮いた端・少しだけ越えた端を探します。「1 px」はキャンバスの長辺を 24 としたときの 1 です。補助線と切り抜きの型は調べません";

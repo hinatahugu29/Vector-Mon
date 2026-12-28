@@ -334,7 +334,10 @@ pub fn handle(msg: &Value) -> Option<Value> {
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            Ok(match call_tool(name, &args) {
+            // 思わぬ入力で落ちても、つながりは切らずにエラーとして返す
+            let answer = std::panic::catch_unwind(|| call_tool(name, &args))
+                .unwrap_or_else(|_| Err("内部の不具合で処理できませんでした（サーバーは動き続けています）。極端に大きい値や、多すぎる図形がないか確かめてください".into()));
+            Ok(match answer {
                 Ok(content) => json!({ "content": content, "isError": false }),
                 Err(e) => json!({ "content": [text(e)], "isError": true }),
             })

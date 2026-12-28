@@ -207,7 +207,7 @@ impl VectorMonApp {
                 }
                 if ui.button("セットを開く...").clicked() {
                     ui.close();
-                    if let Some(p) = rfd::FileDialog::new().add_filter("セット JSON", &["json"]).pick_file() {
+                    if let Some(p) = crate::dialog::file_dialog().add_filter("セット JSON", &["json"]).pick_file() {
                         self.open_set(p);
                     }
                 }

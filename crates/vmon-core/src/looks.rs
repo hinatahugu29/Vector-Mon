@@ -52,7 +52,14 @@ pub struct LookIssue {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LookReport {
     pub issues: Vec<LookIssue>,
+    /// 描画要素が多すぎて、図形どうしの組を調べなかった。
+    pub pairs_skipped: bool,
 }
+
+/// 組の点検をする描画要素の数の上限（組の数は 2 乗で増える）。
+const MAX_PAIR_ITEMS: usize = 400;
+/// 組の点検を省いたときの知らせ。
+pub const PAIRS_SKIPPED: &str = "描画要素が多いので、図形どうしのくっつき・浮き・越えた端は調べていません";
 
 const TOL: f64 = 0.02;
 
@@ -328,6 +335,8 @@ pub fn check_looks(recipe: &Recipe, ev: &Evaluation) -> LookReport {
     }
 
     // 組の点検
+    let pairs_skipped = items.len() > MAX_PAIR_ITEMS;
+    let items = if pairs_skipped { Vec::new() } else { items };
     let all_segs: Vec<Vec<(P, P)>> = items.iter().map(|x| segs(&x.lines)).collect();
     for i in 0..items.len() {
         for j in (i + 1)..items.len() {
@@ -381,7 +390,9 @@ pub fn check_looks(recipe: &Recipe, ev: &Evaluation) -> LookReport {
             let gap = if gap.abs() < eps { 0.0 } else { gap };
             // すき間がほかの図形の線や塗りに隠れているなら見えない（歯車の歯の付け根が外周の線の下にある など）
             let hidden = items.iter().enumerate().any(|(k, c)| {
-                k != i && k != j && ((c.w > 0.0 && dist_to(mid, &all_segs[k]) <= c.w / 2.0) || (c.filled && inside(mid, &c.lines)))
+                let h = c.w / 2.0;
+                let near = mid.x >= c.min.x - h && mid.x <= c.max.x + h && mid.y >= c.min.y - h && mid.y <= c.max.y + h;
+                k != i && k != j && near && ((c.w > 0.0 && dist_to(mid, &all_segs[k]) <= c.w / 2.0) || (c.filled && inside(mid, &c.lines)))
             });
             if hidden {
                 continue;
@@ -410,5 +421,5 @@ pub fn check_looks(recipe: &Recipe, ev: &Evaluation) -> LookReport {
         }
     }
     issues.sort_by(|x, y| y.severity.partial_cmp(&x.severity).unwrap_or(std::cmp::Ordering::Equal));
-    LookReport { issues }
+    LookReport { issues, pairs_skipped }
 }

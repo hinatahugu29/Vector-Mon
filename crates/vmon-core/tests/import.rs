@@ -181,3 +181,37 @@ fn round_trip_samples_render_the_same() {
     }
     assert!(checked.len() >= 6, "{checked:?}");
 }
+
+#[test]
+fn opacity_is_read_once() {
+    let of = |attrs: &str, group: &str| {
+        let im = from_svg(&format!(r#"<svg viewBox="0 0 24 24" fill="none" stroke="black"><g {group}><circle cx="12" cy="12" r="5" {attrs}/></g></svg>"#), "t").unwrap();
+        let ev = evaluate(&im.recipe);
+        (ev.scene[0].style.opacity, im.notes.len())
+    };
+    assert_eq!(of(r#"fill-opacity="0.25" stroke-opacity="0.25""#, ""), (0.25, 0));
+    // 塗りだけの図形は fill-opacity だけ、線だけの図形は stroke-opacity だけが効く
+    assert_eq!(of(r#"fill="red" stroke="none" fill-opacity="0.5" stroke-opacity="0.1""#, ""), (0.5, 0));
+    assert_eq!(of(r#"fill-opacity="0.1""#, ""), (1.0, 0));
+    // opacity は掛け合わさり、stroke-opacity は置き換わる
+    assert_eq!(of(r#"opacity="0.5" stroke-opacity="0.5""#, r#"opacity="0.5" stroke-opacity="0.1""#), (0.125, 0));
+    // 同じ要素の属性と style は、style だけが効く
+    assert_eq!(of(r#"opacity="0.5" style="opacity: 50%""#, ""), (0.5, 0));
+    // 線と塗りで違うときは知らせる
+    assert_eq!(of(r#"fill="red" fill-opacity="0.2" stroke-opacity="0.8""#, ""), (0.8, 1));
+}
+
+#[test]
+fn exported_samples_keep_their_opacity() {
+    for (name, json) in SAMPLES {
+        let ev = evaluate(&Recipe::from_json_str(json).unwrap());
+        let back = evaluate(&from_svg(&to_svg(&ev, name), name).unwrap().recipe);
+        let ops = |ev: &vmon_core::Evaluation| {
+            let mut v: Vec<i64> = ev.scene.iter().filter(|i| !i.construction && !i.cutter).map(|i| (i.style.opacity * 100.0).round() as i64).collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        assert_eq!(ops(&ev), ops(&back), "{name}");
+    }
+}

@@ -108,7 +108,11 @@ impl Report {
         for i in &rep.curve_issues {
             add("curve", format!("[画素 {px}px・曲線の端（目安）] {}: {}", i.id, i.message), i.id.clone(), i.message.clone(), false);
         }
-        for i in vmon_core::looks::check_looks(recipe, &ev).issues {
+        let looks = vmon_core::looks::check_looks(recipe, &ev);
+        if looks.pairs_skipped {
+            add("looks_note", format!("[見た目] {}", vmon_core::looks::PAIRS_SKIPPED), String::new(), vmon_core::looks::PAIRS_SKIPPED.into(), false);
+        }
+        for i in looks.issues {
             let place = recipe.entities.get(i.entity).map(|e| e.id.clone()).unwrap_or_default();
             add("looks", format!("[見た目・{}] {}", i.kind.label(), i.message), place, i.message.clone(), true);
         }

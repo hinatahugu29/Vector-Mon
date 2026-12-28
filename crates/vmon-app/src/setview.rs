@@ -215,7 +215,7 @@ impl VectorMonApp {
         }
         let Some(icon) = self.path.clone() else { return };
         let dir = icon.parent().unwrap_or(Path::new(".")).to_path_buf();
-        let Some(p) = rfd::FileDialog::new()
+        let Some(p) = crate::dialog::file_dialog()
             .set_title("セットのファイルの保存先（アイコンのファイルとは別の名前で）")
             .add_filter("セット JSON", &["json"])
             .set_directory(&dir)
@@ -260,7 +260,7 @@ impl VectorMonApp {
         let Some(st) = &self.set else { return };
         let dir = st.icons.last().and_then(|i| i.path.parent()).or(st.path.parent()).unwrap_or(Path::new("."));
         let dir = std::path::absolute(dir).unwrap_or(dir.to_path_buf());
-        if let Some(p) = rfd::FileDialog::new()
+        if let Some(p) = crate::dialog::file_dialog()
             .set_title("新しいアイコンの保存先（ファイル名がアイコンの名前になります）")
             .add_filter("レシピ JSON", &["json"])
             .set_directory(dir)
@@ -386,7 +386,7 @@ impl VectorMonApp {
     fn add_icon_dialog(&mut self) {
         let Some(st) = &self.set else { return };
         let dir = st.path.parent().unwrap_or(Path::new(".")).to_path_buf();
-        let Some(p) = rfd::FileDialog::new().add_filter("レシピ JSON", &["json"]).set_directory(&dir).pick_file() else {
+        let Some(p) = crate::dialog::file_dialog().add_filter("レシピ JSON", &["json"]).set_directory(&dir).pick_file() else {
             return;
         };
         self.add_icon(p);
@@ -452,7 +452,7 @@ impl VectorMonApp {
     fn export_set_dialog(&mut self) {
         let Some(st) = &self.set else { return };
         let start = st.path.parent().unwrap_or(Path::new(".")).to_path_buf();
-        let Some(dir) = rfd::FileDialog::new().set_directory(&start).pick_folder() else { return };
+        let Some(dir) = crate::dialog::file_dialog().set_directory(&start).pick_folder() else { return };
         let rep = export_set(&st.set, &st.icons, &dir, &st.export);
         let mut msg = format!("{} ファイルを書き出しました: {}", rep.written.len(), dir.display());
         if !rep.warnings.is_empty() {

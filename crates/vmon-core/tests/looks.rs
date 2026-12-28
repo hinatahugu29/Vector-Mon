@@ -133,3 +133,22 @@ fn a_gap_hidden_under_another_line_does_not_count() {
         .iter()
         .all(|(k, _)| *k != LookKind::TooClose));
 }
+
+#[test]
+fn too_many_items_skip_pairs_and_finish_quickly() {
+    let mut r = recipe(r#"{ "id": "a", "type": "circle", "cx": 2, "cy": 2, "r": 1.5 }"#);
+    let array = |n: usize| -> vmon_core::recipe::Modifier {
+        serde_json::from_str(&format!(r#"{{ "type": "linear_array", "entities": ["a"], "count": {n}, "dx": 0.1, "dy": 0.1 }}"#)).unwrap()
+    };
+    r.modifiers = vec![array(40), array(40)];
+    let t = std::time::Instant::now();
+    let ev = evaluate(&r);
+    assert_eq!(ev.scene.len(), 1600);
+    assert!(check_looks(&r, &ev).pairs_skipped);
+    assert!(t.elapsed().as_secs() < 20, "固まらない");
+    // さらに重ねると、複製そのものを断る
+    r.modifiers.push(array(40));
+    let ev = evaluate(&r);
+    assert_eq!((ev.scene.len(), ev.error_count()), (1600, 1));
+    assert!(ev.diagnostics.iter().any(|d| d.message.contains("複製が多すぎる")));
+}

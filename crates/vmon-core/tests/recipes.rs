@@ -523,3 +523,29 @@ fn linear_array_warns_when_copies_overlap() {
     let moved = ev.scene.iter().filter(|s| (s.transform.0[4] - 6.0).abs() < 1e-9 && (s.transform.0[5] - 1.0).abs() < 1e-9).count();
     assert_eq!(moved, 3);
 }
+
+#[test]
+fn deep_references_and_huge_widths_are_errors_not_crashes() {
+    let chain = |n: usize| {
+        let ps: Vec<String> = (0..n).map(|i| if i + 1 < n { format!(r#""p{i}": "$p{}""#, i + 1) } else { format!(r#""p{i}": 5"#) }).collect();
+        let es: Vec<String> = (0..n)
+            .map(|i| if i + 1 < n { format!(r#"{{ "id": "c{i}", "type": "circle", "cx": 12, "cy": 12, "r": "@c{}.r" }}"#, i + 1) } else { format!(r#"{{ "id": "c{i}", "type": "circle", "cx": 12, "cy": 12, "r": 5 }}"#) })
+            .collect();
+        vmon_core::recipe::Recipe::from_json_str(&format!(
+            r#"{{ "format": "vector-mon/recipe", "version": 1, "canvas": {{ "width": 24, "height": 24 }}, "parameters": {{ {} }}, "entities": [{}] }}"#,
+            ps.join(","),
+            es.join(",")
+        ))
+        .unwrap()
+    };
+    assert_eq!(vmon_core::evaluate(&chain(60)).error_count(), 0);
+    let ev = vmon_core::evaluate(&chain(3000));
+    assert!(ev.diagnostics.iter().any(|d| d.message.contains("参照が深すぎます")));
+    let mut r = chain(2);
+    r.style.stroke_width = Some(vmon_core::recipe::Num::lit(1e12));
+    assert!(vmon_core::evaluate(&r).diagnostics.iter().any(|d| d.message.contains("stroke_width は")));
+    // 引き算のすき間も同じ
+    let mut r = chain(2);
+    r.modifiers = vec![serde_json::from_str(r#"{ "type": "subtract", "entities": ["c0"], "cutters": ["c1"], "gap": 1e12 }"#).unwrap()];
+    assert!(vmon_core::evaluate(&r).diagnostics.iter().any(|d| d.message.contains("gap は")));
+}
