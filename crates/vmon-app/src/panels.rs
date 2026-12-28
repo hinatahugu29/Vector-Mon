@@ -645,7 +645,11 @@ fn checks(app: &mut VectorMonApp, ui: &mut egui::Ui) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.label(RichText::new("点検").strong().size(15.0));
-        if bad == 0 {
+        let errors = app.ev.error_count();
+        if errors > 0 {
+            // 形が作れていないところは、下の点検では調べられない
+            ui.colored_label(COLOR_BAD, format!("エラーが {errors} 件（左の欄の「診断」）"));
+        } else if bad == 0 {
             ui.colored_label(COLOR_OK, "✔ 気になるところなし");
         } else {
             ui.colored_label(COLOR_WARN, format!("{bad} 種類の点検に注意があります"));

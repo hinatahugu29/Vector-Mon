@@ -471,8 +471,8 @@ impl VectorMonApp {
         }
         ctx.copy_text(vmon_core::clip::copy_entities(&self.recipe, &sel));
         if cut {
-            self.delete_entities(&sel);
-            self.set_status(true, format!("{} 個の図形を切り取りました（Ctrl+V で貼り付け）", sel.len()));
+            let gone = self.remove_entities(&sel);
+            self.removed_status(gone, format!("{} 個の図形を切り取りました（Ctrl+V で貼り付け）", sel.len()));
         } else {
             self.set_status(true, format!("{} 個の図形をコピーしました（Ctrl+V で貼り付け。ほかのアイコンにも貼れます）", sel.len()));
         }
@@ -503,41 +503,36 @@ impl VectorMonApp {
 
     /// 選んだ図形をまとめて削除する。
     pub fn delete_entities(&mut self, sel: &[usize]) {
-        self.selected2 = None;
-        let mut v = sel.to_vec();
-        v.sort_unstable();
-        v.dedup();
-        let refs: usize = v.iter().map(|&i| self.recipe.reference_count(&self.recipe.entities[i].id)).sum();
-        self.edit(None, |r| {
-            for &i in v.iter().rev() {
-                r.entities.remove(i);
-            }
-        });
-        self.set_selection(&[], None);
-        let n = v.len();
-        if refs > 0 {
-            self.set_status(false, format!("{n} 個の図形を削除しました。参照していた {refs} か所はエラー・未評価になります（元に戻すで復元できます）"));
-        } else {
-            self.set_status(true, format!("{n} 個の図形を削除しました"));
-        }
+        let gone = self.remove_entities(sel);
+        self.removed_status(gone, format!("{} 個の図形を削除しました", sel.len()));
     }
 
     pub fn delete_entity(&mut self, i: usize) {
-        self.selected2 = None;
         let id = self.recipe.entities[i].id.clone();
-        let refs = self.recipe.reference_count(&id);
-        self.edit(None, |r| {
-            r.entities.remove(i);
-        });
-        self.selected = None;
-        if refs > 0 {
-            self.set_status(
-                false,
-                format!("図形「{id}」を削除しました。参照していた {refs} か所はエラー・未評価になります（元に戻すで復元できます）"),
-            );
-        } else {
-            self.set_status(true, format!("図形「{id}」を削除しました"));
+        let gone = self.remove_entities(&[i]);
+        self.removed_status(gone, format!("図形「{id}」を削除しました"));
+    }
+
+    fn remove_entities(&mut self, sel: &[usize]) -> vmon_core::recipe::Removed {
+        self.selected2 = None;
+        let mut gone = Default::default();
+        self.edit(None, |r| gone = r.remove_entities(sel));
+        self.set_selection(&[], None);
+        gone
+    }
+
+    /// 図形を消した知らせに、一緒に消したものと、参照が切れた数を添える。
+    fn removed_status(&mut self, gone: vmon_core::recipe::Removed, mut msg: String) {
+        if gone.modifiers > 0 {
+            msg.push_str(&format!("。対象か型がなくなったモディファイア {} 個も消しました", gone.modifiers));
         }
+        if gone.broken_refs > 0 {
+            msg.push_str(&format!("。参照していた {} か所はエラー・未評価になります", gone.broken_refs));
+        }
+        if gone != Default::default() {
+            msg.push_str("（元に戻すで復元できます）");
+        }
+        self.set_status(gone.broken_refs == 0, msg);
     }
 
     fn update_title(&mut self, ctx: &egui::Context) {

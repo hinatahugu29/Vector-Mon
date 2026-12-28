@@ -992,3 +992,15 @@ fn select_all_then_center_keeps_the_layout() {
     app.select_all();
     assert_eq!(app.selection().len(), 3);
 }
+
+#[test]
+fn deleting_all_shapes_takes_their_modifiers_and_undoes_at_once() {
+    let mut app = app_with(r#"{ "id": "a", "type": "circle", "cx": 8, "cy": 8, "r": 3 }, { "id": "b", "type": "circle", "cx": 9, "cy": 9, "r": 2 }"#);
+    app.edit(None, |r| r.modifiers.push(serde_json::from_str(r#"{ "type": "subtract", "entities": [], "cutters": ["b"] }"#).unwrap()));
+    let before = app.recipe.clone();
+    app.delete_entities(&[0, 1]);
+    assert!(app.recipe.entities.is_empty() && app.recipe.modifiers.is_empty());
+    assert_eq!(app.ev.error_count(), 0);
+    app.undo();
+    assert!(app.recipe == before);
+}

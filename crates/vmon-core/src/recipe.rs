@@ -1204,6 +1204,55 @@ impl Recipe {
         let tmp = "__vmon_probe__";
         probe.entity_index(id).map_or(0, |_| probe.rename_entity(id, tmp).unwrap_or(0))
     }
+
+    /// 図形を消す。モディファイアの対象と型からも外し、対象か型がなくなったモディファイアは一緒に消す。
+    pub fn remove_entities(&mut self, sel: &[usize]) -> Removed {
+        let gone = |i: usize| sel.contains(&i);
+        // 同じ id の図形が残るなら、その id への参照は生きている
+        let left: std::collections::HashSet<&str> = self.entities.iter().enumerate().filter(|(i, _)| !gone(*i)).map(|(_, e)| e.id.as_str()).collect();
+        let ids: std::collections::BTreeSet<String> =
+            self.entities.iter().enumerate().filter(|(i, e)| gone(*i) && !left.contains(e.id.as_str())).map(|(_, e)| e.id.clone()).collect();
+        // `entities` を省いた切り抜きの対象（型より前の図形）が残るか
+        let implicit = |m: &Modifier, skip: bool| {
+            let last = self.entities.iter().rposition(|e| m.cutters.contains(&e.id)).unwrap_or(0);
+            self.entities.iter().enumerate().take(last).any(|(i, e)| !(skip && gone(i)) && !m.cutters.contains(&e.id))
+        };
+        let before = self.modifiers.len();
+        let mut kept = Vec::with_capacity(before);
+        for m in &self.modifiers {
+            let mut n = m.clone();
+            n.entities.retain(|id| !ids.contains(id));
+            n.cutters.retain(|id| !ids.contains(id));
+            let emptied = (n.entities.is_empty() && !m.entities.is_empty()) || (n.cutters.is_empty() && !m.cutters.is_empty());
+            let no_target = m.entities.is_empty() && !m.cutters.is_empty() && implicit(m, false) && !implicit(m, true);
+            if !emptied && !no_target {
+                kept.push(n);
+            }
+        }
+        self.modifiers = kept;
+        let modifiers = before - self.modifiers.len();
+        // 残った式・拘束からの参照を数える（一緒に消す図形どうしの参照は数えない）
+        let mut probe = self.clone();
+        for (_, e) in probe.entities.iter_mut().enumerate().filter(|(i, _)| gone(*i)) {
+            *e = Entity { id: std::mem::take(&mut e.id), ..Default::default() };
+        }
+        let broken_refs = ids.iter().map(|id| probe.reference_count(id)).sum();
+        let mut i = 0;
+        self.entities.retain(|_| {
+            i += 1;
+            !gone(i - 1)
+        });
+        Removed { modifiers, broken_refs }
+    }
+}
+
+/// 図形を消した結果。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Removed {
+    /// 一緒に消したモディファイアの数。
+    pub modifiers: usize,
+    /// 消した図形を指したまま残る、式と拘束の数。
+    pub broken_refs: usize,
 }
 
 /// 式の中の `$old` を `$new` に置き換える（後ろに名前の文字が続くものは別の名前なので残す）。

@@ -549,3 +549,38 @@ fn deep_references_and_huge_widths_are_errors_not_crashes() {
     r.modifiers = vec![serde_json::from_str(r#"{ "type": "subtract", "entities": ["c0"], "cutters": ["c1"], "gap": 1e12 }"#).unwrap()];
     assert!(vmon_core::evaluate(&r).diagnostics.iter().any(|d| d.message.contains("gap は")));
 }
+
+#[test]
+fn removing_shapes_cleans_up_modifiers() {
+    let base = vmon_core::recipe::Recipe::from_json_str(
+        r#"{ "format": "vector-mon/recipe", "version": 1, "canvas": { "width": 24, "height": 24 },
+             "entities": [
+               { "id": "a", "type": "circle", "cx": 8, "cy": 8, "r": 3 },
+               { "id": "b", "type": "circle", "cx": "@a.cx", "cy": 16, "r": 3 },
+               { "id": "c", "type": "circle", "cx": 16, "cy": 8, "r": 3 }],
+             "modifiers": [
+               { "type": "mirror", "entities": ["a", "b"] },
+               { "type": "subtract", "cutters": ["c"], "gap": 1 }] }"#,
+    )
+    .unwrap();
+    let after = |sel: &[usize]| {
+        let mut r = base.clone();
+        let gone = r.remove_entities(sel);
+        let kinds: Vec<String> = r.modifiers.iter().map(|m| format!("{}{:?}", m.kind, m.entities)).collect();
+        (kinds.join(" "), gone.modifiers, gone.broken_refs, vmon_core::evaluate(&r).error_count())
+    };
+    // 対象の一部を消したら、その id だけ外す
+    assert_eq!(after(&[1]), (r#"mirror["a"] subtract[]"#.into(), 0, 0, 0));
+    // 型を消したら、切り抜きも消す
+    assert_eq!(after(&[2]), (r#"mirror["a", "b"]"#.into(), 1, 0, 0));
+    // 対象を全部消したら、省略した対象（型より前の全部）も同じ。残った型の図形は普通に描かれる
+    assert_eq!(after(&[0, 1]), (String::new(), 2, 0, 0));
+    assert_eq!(after(&[2, 1, 0]), (String::new(), 2, 0, 0));
+    // 残った式からの参照は、今までどおりエラーで知らせる
+    let (m, n, refs, errors) = after(&[0]);
+    assert_eq!((m.as_str(), n, refs, errors > 0), (r#"mirror["b"] subtract[]"#, 0, 1, true));
+    // 同じ id の図形が残るなら、モディファイアはそのまま
+    let mut r = base.clone();
+    r.entities.push(r.entities[2].clone());
+    assert_eq!(r.remove_entities(&[3]).modifiers, 0);
+}
